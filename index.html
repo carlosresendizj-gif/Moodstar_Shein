@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="es" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MOODSTAR SHEIN | Control de Pedidos y Paquetes</title>
+  <link rel="icon" type="image/png" href="logo-moodstar.png" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'sans-serif'] },
+          colors: {
+            darkbg: '#090d16',
+            cardbg: '#111827',
+            neonblue: '#00d2ff'
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body { background-color: #090d16; color: #f3f4f6; }
+    .neon-border { box-shadow: 0 0 15px rgba(0, 210, 255, 0.15); border: 1px solid rgba(0, 210, 255, 0.25); }
+    .neon-btn { background: linear-gradient(135deg, #0284c7 0%, #00d2ff 100%); box-shadow: 0 4px 15px rgba(0, 210, 255, 0.3); }
+    .neon-btn:hover { filter: brightness(1.1); transform: translateY(-1px); }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #090d16; }
+    ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 4px; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Navbar Superior -->
+  <header class="sticky top-0 z-30 bg-[#090d16]/90 backdrop-blur-md border-b border-slate-800 px-4 md:px-8 py-3.5">
+    <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3.5">
+        <div class="h-12 px-2.5 rounded-xl bg-black border border-slate-700/80 shadow-lg shadow-cyan-500/10 flex items-center justify-center overflow-hidden">
+          <img
+            src="logo-moodstar.png"
+            alt="MOODSTAR SHEIN"
+            onerror="this.style.display='none'; document.getElementById('logoFallback').classList.remove('hidden');"
+            class="h-full w-auto object-contain"
+          />
+          <span id="logoFallback" class="hidden text-white font-black text-base tracking-wider px-1">MOODSTAR★</span>
+        </div>
+        <div>
+          <p class="text-xs font-semibold text-cyan-400 uppercase tracking-wider">Control de Entregas y Paquetes</p>
+          <p class="text-xs text-slate-400">OCR de precios · Match por fotos y lista de texto Shein Web</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+        <button onclick="openModal('contactModal')" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-sm font-medium border border-slate-700 transition flex items-center gap-1.5">
+          <i data-lucide="contact" class="w-4 h-4 text-cyan-400"></i> + Contacto
+        </button>
+        <button onclick="openModal('orderModal')" class="neon-btn px-4 py-2 rounded-lg text-slate-950 font-bold text-sm transition flex items-center gap-1.5">
+          <i data-lucide="plus-circle" class="w-4 h-4"></i> + Pedido
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Contenedor Principal -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 md:px-8 py-6 space-y-6">
+
+    <!-- Selector de Semana / Corte + Editar / Eliminar Semana -->
+    <section class="bg-cardbg neon-border rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div class="flex flex-wrap items-center gap-2 flex-1">
+        <div class="flex items-center gap-2 text-cyan-400 font-bold text-sm shrink-0">
+          <i data-lucide="calendar-range" class="w-5 h-5"></i>
+          <span>Semana:</span>
+        </div>
+        <select id="weekSelect" onchange="changeSelectedWeek(this.value)"
+          class="bg-slate-950 border border-cyan-500/40 focus:border-cyan-400 rounded-xl px-3.5 py-2 text-sm font-semibold text-white outline-none flex-1 min-w-[200px] max-w-sm">
+        </select>
+        <button type="button" onclick="createNewWeek()" title="Nueva semana"
+          class="px-3 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-xs font-bold transition flex items-center gap-1">
+          <i data-lucide="calendar-plus" class="w-4 h-4"></i> Nueva
+        </button>
+        <button type="button" onclick="renameCurrentWeek()" title="Editar nombre de semana"
+          class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold transition flex items-center gap-1">
+          <i data-lucide="pencil" class="w-3.5 h-3.5"></i> Editar
+        </button>
+        <button type="button" onclick="deleteCurrentWeek()" title="Eliminar semana"
+          class="px-3 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 text-xs font-bold transition flex items-center gap-1">
+          <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Borrar
+        </button>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 text-[11px]">
+        <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">🟢 Completo</span>
+        <span class="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold">🟡 Incompleto</span>
+        <span class="px-2.5 py-1 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 font-semibold">🔵 Completo + Ordenado</span>
+        <span class="px-2.5 py-1 rounded-full bg-orange-500/15 text-orange-300 border border-orange-500/30 font-semibold">🟠 Incompleto + Ordenado</span>
+      </div>
+    </section>
+
+    <!-- Tarjetas de Resumen (KPIs) -->
+    <section class="grid grid-cols-2 lg:grid-cols-4 gap-4" id="kpiContainer"></section>
+
+    <!-- Barra de Navegación por Vistas + Buscador -->
+    <section class="bg-cardbg/80 p-4 rounded-2xl border border-slate-800 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
+      <div class="flex bg-slate-950 p-1 rounded-xl border border-slate-800">
+        <button id="tabClients" onclick="switchTab('clients')" class="flex-1 md:flex-none px-4 py-2 rounded-lg text-sm font-semibold transition flex items-center justify-center gap-2 bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
+          <i data-lucide="shopping-bag" class="w-4 h-4"></i> Pedidos
+        </button>
+        <button id="tabPackages" onclick="switchTab('packages')" class="flex-1 md:flex-none px-4 py-2 rounded-lg text-sm font-semibold transition flex items-center justify-center gap-2 text-slate-400 hover:text-white">
+          <i data-lucide="package-check" class="w-4 h-4"></i> Paquetes Shein (Int.)
+        </button>
+      </div>
+
+      <div class="flex flex-col sm:flex-row gap-3 flex-1 max-w-xl">
+        <div class="relative flex-1">
+          <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+          <input type="text" id="searchInput" oninput="renderApp()" placeholder="Buscar clienta, paquete (ej. 2985) o prenda (ej. león)..."
+            class="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl pl-10 pr-4 py-2 text-sm text-white placeholder-slate-500 outline-none transition" />
+        </div>
+        <select id="statusFilter" onchange="renderApp()" class="bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3 py-2 text-sm text-slate-300 outline-none">
+          <option value="all">Todos los estados</option>
+          <option value="complete_pending_order">🟢 Completo (sin ordenar)</option>
+          <option value="incomplete_pending_order">🟡 Incompleto (sin ordenar)</option>
+          <option value="complete_ordered">🔵 Completo + Ordenado</option>
+          <option value="incomplete_ordered">🟠 Incompleto + Ordenado</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- Área de Contenido Dinámico -->
+    <section id="mainContent" class="space-y-6"></section>
+
+  </main>
+
+  <!-- MODAL 1: Guardar Contacto -->
+  <div id="contactModal" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-cardbg neon-border rounded-2xl max-w-md w-full p-6 space-y-5 relative">
+      <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+        <div>
+          <h3 class="text-lg font-bold text-white flex items-center gap-2">
+            <i data-lucide="contact" class="w-5 h-5 text-cyan-400"></i> Guardar Contacto
+          </h3>
+          <p class="text-xs text-slate-400">Se guarda una vez para autocompletar su WhatsApp en futuros pedidos.</p>
+        </div>
+        <button onclick="closeModal('contactModal')" class="text-slate-400 hover:text-white"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <form onsubmit="saveContact(event)" class="space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-400 uppercase mb-1">Nombre *</label>
+          <input type="text" id="contactName" required placeholder="Ej. Juanita López" class="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-400 uppercase mb-1">WhatsApp (10 dígitos) *</label>
+          <input type="tel" id="contactPhone" required placeholder="4421234567" class="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none" />
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeModal('contactModal')" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-sm hover:bg-slate-700">Cancelar</button>
+          <button type="submit" class="neon-btn px-5 py-2 rounded-xl text-slate-950 font-bold text-sm">Guardar Contacto</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL 2: Agregar Pedido y Capturas (con OCR de precio y texto automático) -->
+  <div id="orderModal" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-cardbg neon-border rounded-2xl max-w-2xl w-full p-6 space-y-4 relative max-h-[92vh] overflow-y-auto">
+      <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+        <div>
+          <h3 class="text-lg font-bold text-white flex items-center gap-2">
+            <i data-lucide="shopping-bag" class="w-5 h-5 text-cyan-400"></i> Agregar Pedido y Capturas
+          </h3>
+          <p class="text-xs text-slate-400">Al subir cada foto, la app detecta el <b>precio</b> y el <b>texto/marca</b> en automático (puedes corregirlo).</p>
+        </div>
+        <button onclick="closeModal('orderModal')" class="text-slate-400 hover:text-white"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+
+      <form onsubmit="saveOrderWithCaptures(event)" class="space-y-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="relative">
+            <label class="block text-xs font-semibold text-cyan-400 uppercase mb-1">Clienta (Escribe o elige) *</label>
+            <input type="text" id="orderClientInput" list="savedContactsDatalist" required
+              oninput="handleOrderClientInput(this.value)" placeholder="Ej. Juanita López"
+              class="w-full bg-slate-950 border border-cyan-500/40 focus:border-cyan-400 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none" />
+            <datalist id="savedContactsDatalist"></datalist>
+            <div id="contactSuggestions" class="hidden absolute z-20 left-0 right-0 mt-1 bg-slate-900 border border-slate-700 rounded-xl shadow-xl max-h-40 overflow-y-auto"></div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-400 uppercase mb-1">WhatsApp</label>
+            <input type="tel" id="orderClientPhone" placeholder="Se rellena solo al elegir contacto"
+              class="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-sm text-cyan-300 outline-none" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-cyan-400 uppercase mb-1">Tipo de Envío *</label>
+            <select id="batchShippingType" onchange="togglePackageInputByType()"
+              class="w-full bg-slate-950 border border-cyan-500/40 focus:border-cyan-400 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none">
+              <option value="internacional">🌐 Internacional (Paquete Shein)</option>
+              <option value="nacional">🇲🇽 Nacional (Bolsa individual)</option>
+            </select>
+          </div>
+          <div id="batchPackageWrapper">
+            <label class="block text-xs font-semibold text-cyan-400 uppercase mb-1">Paquete Shein (Opcional)</label>
+            <input type="text" id="batchPackageCode" placeholder="Ej. 2985"
+              class="w-full bg-slate-950 border border-cyan-500/40 focus:border-cyan-400 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-400 uppercase mb-1">Anticipo (Opcional)</label>
+            <input type="number" id="orderDepositInput" min="0" step="any" oninput="recalcModalTotals()" placeholder="$0"
+              class="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none" />
+          </div>
+        </div>
+
+        <div
+          id="dropZone"
+          onclick="document.getElementById('fileInput').click()"
+          ondragover="event.preventDefault(); this.classList.add('border-cyan-400', 'bg-cyan-500/5');"
+          ondragleave="this.classList.remove('border-cyan-400', 'bg-cyan-500/5');"
+          ondrop="handleDropFiles(event)"
+          class="border-2 border-dashed border-slate-700 hover:border-cyan-400 rounded-2xl p-5 text-center cursor-pointer transition bg-slate-950/60 space-y-1.5"
+        >
+          <input type="file" id="fileInput" accept="image/*" multiple class="hidden" onchange="handleMultipleFiles(event.target.files)" />
+          <i data-lucide="upload-cloud" class="w-8 h-8 text-cyan-400 mx-auto"></i>
+          <p class="text-sm font-semibold text-white">Clic para elegir capturas o pega con <kbd class="px-1.5 py-0.5 bg-slate-800 rounded text-cyan-300">Ctrl + V</kbd></p>
+          <p class="text-xs text-slate-400">OCR automático de precio (<span class="text-emerald-300">$MXN</span>) y marca/descripción para cruzar contra paquetes</p>
+        </div>
+
+        <div id="batchPreviewSection" class="hidden space-y-2.5">
+          <div class="flex items-center justify-between">
+            <span id="batchCountLabel" class="text-xs font-bold text-cyan-400">0 capturas listas</span>
+            <button type="button" onclick="clearBatchImages()" class="text-xs text-red-400 hover:underline">Limpiar todas</button>
+          </div>
+          <div id="batchPreviewGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-72 overflow-y-auto p-1"></div>
+        </div>
+
+        <div id="modalTotalsBar" class="hidden bg-slate-950 border border-cyan-500/30 rounded-xl p-3 flex items-center justify-between">
+          <span class="text-xs text-slate-400">Suma automática:</span>
+          <div class="flex items-center gap-4 text-sm font-extrabold">
+            <span class="text-cyan-400">Total: <span id="modalAutoTotal">$0.00</span></span>
+            <span class="text-amber-300">Resta: <span id="modalAutoBalance">$0.00</span></span>
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2 border-t border-slate-800">
+          <button type="button" onclick="closeModal('orderModal')" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-sm hover:bg-slate-700">Cancelar</button>
+          <button type="submit" class="neon-btn px-5 py-2.5 rounded-xl text-slate-950 font-bold text-sm flex items-center gap-1.5">
+            <i data-lucide="check-circle" class="w-4 h-4"></i> Guardar Pedido
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL 3: Editar Pedido de Clienta (Anticipo, Nombre, WhatsApp, Semana) -->
+  <div id="editClientModal" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-cardbg neon-border rounded-2xl max-w-md w-full p-6 space-y-4 relative">
+      <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+        <h3 class="text-lg font-bold text-white flex items-center gap-2">
+          <i data-lucide="pencil" class="w-5 h-5 text-cyan-400"></i> Editar Pedido y Anticipo
+        </h3>
+        <button onclick="closeModal('editClientModal')" class="text-slate-400 hover:text-white"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <form onsubmit="saveClientEdits(event)" class="space-y-4">
+        <input type="hidden" id="editClientId" />
+        <div>
+          <label class="block text-xs font-semibold text-slate-400 uppercase mb-1">Nombre de la Clienta *</label>
+          <input type="text" id="editClientName" required class="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-400 uppercase mb-1">WhatsApp</label>
+          <input type="tel" id="editClientPhone" class="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-sm text-cyan-300 outline-none" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-emerald-400 uppercase mb-1">Anticipo ($ MXN)</label>
+          <input type="number" id="editClientDeposit" min="0" step="any" placeholder="0" class="w-full bg-slate-950 border border-emerald-500/40 focus:border-emerald-400 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-cyan-400 uppercase mb-1">Semana de Pedido</label>
+          <select id="editClientWeek" class="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"></select>
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeModal('editClientModal')" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-sm hover:bg-slate-700">Cancelar</button>
+          <button type="submit" class="neon-btn px-5 py-2 rounded-xl text-slate-950 font-bold text-sm">Guardar Cambios</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL 4: Editar Prenda Individual -->
+  <div id="editItemModal" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-cardbg neon-border rounded-2xl max-w-md w-full p-6 space-y-4 relative">
+      <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+        <h3 class="text-lg font-bold text-white flex items-center gap-2">
+          <i data-lucide="edit-3" class="w-5 h-5 text-cyan-400"></i> Editar Prenda
+        </h3>
+        <button onclick="closeModal('editItemModal')" class="text-slate-400 hover:text-white"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <form onsubmit="saveItemEdits(event)" class="space-y-4">
+        <input type="hidden" id="editItemId" />
+        <div>
+          <label class="block text-xs font-semibold text-slate-400 uppercase mb-1">Descripción / Marca / Texto</label>
+          <input type="text" id="editItemDesc" class="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-emerald-400 uppercase mb-1">Precio ($ MXN)</label>
+            <input type="number" id="editItemPrice" min="0" step="any" class="w-full bg-slate-950 border border-emerald-500/40 focus:border-emerald-400 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-cyan-400 uppercase mb-1">Envío</label>
+            <select id="editItemShipping" class="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none">
+              <option value="internacional">🌐 Internacional</option>
+              <option value="nacional">🇲🇽 Nacional</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-400 uppercase mb-1">Paquete Shein (solo Int.)</label>
+          <input type="text" id="editItemPkg" placeholder="Ej. 2985 o SIN GUÍA" class="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none" />
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeModal('editItemModal')" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-sm hover:bg-slate-700">Cancelar</button>
+          <button type="submit" class="neon-btn px-5 py-2 rounded-xl text-slate-950 font-bold text-sm">Guardar Prenda</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL 5: Cargar Paquete (Fotos y/o Descripción de Shein Web con Limpiador Automático) -->
+  <div id="packageScanModal" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-cardbg neon-border rounded-2xl max-w-2xl w-full p-6 space-y-4 relative max-h-[92vh] overflow-y-auto">
+      <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+        <div>
+          <h3 class="text-lg font-bold text-white flex items-center gap-2">
+            <i data-lucide="scan-search" class="w-5 h-5 text-cyan-400"></i> Cargar Paquete (Fotos + Texto de Shein)
+          </h3>
+          <p class="text-xs text-slate-400">Pega todo tal cual lo copias de Shein Web y la app lo limpia sola, o sube capturas del paquete.</p>
+        </div>
+        <button onclick="closeModal('packageScanModal')" class="text-slate-400 hover:text-white"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+
+      <div class="space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-cyan-400 uppercase mb-1">Terminación / Código del Paquete *</label>
+          <input type="text" id="scanPackageCode" placeholder="Ej. 2985 o JMX301088302985"
+            class="w-full bg-slate-950 border border-cyan-500/40 focus:border-cyan-400 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none" />
+        </div>
+
+        <!-- Opción A: Descripción del paquete (Pega todo directo de Shein Web) -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <label class="block text-xs font-semibold text-emerald-400 uppercase">Descripción del paquete (pega todo de Shein Web)</label>
+            <button type="button" onclick="autoCleanPackageTextarea()"
+              class="px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-[11px] font-bold transition flex items-center gap-1">
+              <i data-lucide="wand-2" class="w-3.5 h-3.5"></i> Limpiar automático
+            </button>
+          </div>
+          <textarea id="pkgTextListInput" rows="6"
+            placeholder="Pega aquí TODO lo que copias de Shein Web (con Entrega, SKU, Periodo de devolución, etc.) y se limpia solo..."
+            class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-400 rounded-xl p-3 text-xs text-white outline-none"></textarea>
+          <p id="pkgCleanStatus" class="text-[11px] text-slate-400">Al darle a <b>"Limpiar automático"</b> o a <b>"Guardar y Detectar Prendas"</b>, quita todo el relleno y deja 1 línea limpia por prenda.</p>
+        </div>
+
+        <!-- Opción B: Capturas del paquete -->
+        <div>
+          <label class="block text-xs font-semibold text-purple-300 uppercase mb-1">Opción B: Subir 1, 2, 3 o más capturas del paquete (Opcional)</label>
+          <div onclick="document.getElementById('pkgCapturesInput').click()"
+            class="border-2 border-dashed border-slate-700 hover:border-cyan-400 rounded-2xl p-4 text-center cursor-pointer transition bg-slate-950/60 space-y-1">
+            <input type="file" id="pkgCapturesInput" accept="image/*" multiple class="hidden" onchange="handlePackageCapturesFiles(event.target.files)" />
+            <i data-lucide="images" class="w-7 h-7 text-cyan-400 mx-auto"></i>
+            <p class="text-xs font-bold text-white">Clic para agregar capturas de este paquete</p>
+          </div>
+          <div id="pkgStagedCapturesGrid" class="grid grid-cols-3 sm:grid-cols-4 gap-2.5 mt-2"></div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2 border-t border-slate-800">
+          <button type="button" onclick="closeModal('packageScanModal')" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-sm hover:bg-slate-700">Cerrar</button>
+          <button type="button" onclick="savePackageDataAndDetect()" class="neon-btn px-5 py-2.5 rounded-xl text-slate-950 font-bold text-sm flex items-center gap-1.5">
+            <i data-lucide="sparkles" class="w-4 h-4"></i> Guardar y Detectar Prendas
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL LIGHTBOX -->
+  <div id="lightboxModal" onclick="closeModal('lightboxModal')" class="fixed inset-0 z-50 hidden bg-black/90 backdrop-blur-sm flex flex-col items-center justify-center p-4 cursor-zoom-out">
+    <div onclick="event.stopPropagation()" class="max-w-2xl w-full bg-cardbg border border-slate-700 rounded-2xl overflow-hidden shadow-2xl">
+      <div class="px-4 py-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
+        <p id="lightboxCaption" class="text-sm font-bold text-white truncate"></p>
+        <button onclick="closeModal('lightboxModal')" class="text-slate-400 hover:text-white"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <div class="p-4 bg-black flex items-center justify-center max-h-[75vh] overflow-auto">
+        <img id="lightboxImage" src="" alt="Vista ampliada" class="max-h-[70vh] w-auto object-contain rounded-lg" />
+      </div>
+    </div>
+  </div>
+
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
