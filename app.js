@@ -172,16 +172,23 @@ function normalizeText(str) {
 // --- OCR automático con Tesseract.js ---
 function extractPriceFromText(text) {
   const clean = String(text || '');
-  const mxnMatch = clean.match(/(?:MXN|\$?\s*MXN)\s*\$?\s*(\d{1,4}(?:[.,]\d{1,2})?)/i);
-  if (mxnMatch) {
-    const val = floorPrice(mxnMatch[1].replace(',', '.'));
-    return val > 0 ? String(val) : '';
+
+  // 1. Buscar primero patrones explícitos con MXN (ej. MXN654.40 o MXN 654)
+  const mxnMatches = [...clean.matchAll(/(?:MXN|\$?\s*MXN)\s*\$?\s*(\d{1,4}(?:[.,]\d{1,2})?)/gi)];
+  if (mxnMatches.length > 0) {
+    // Tomar el primer precio válido con MXN (suele ser el precio actual antes del tachado)
+    for (const m of mxnMatches) {
+      const normalizedNum = m[1].replace(/,/g, '');
+      const val = floorPrice(normalizedNum);
+      if (val >= 5) return String(val);
+    }
   }
 
+  // 2. Respaldo: buscar montos con $ evitando números grandes de lista si hay varios
   const dollarMatches = [...clean.matchAll(/\$\s*(\d{1,4}(?:[.,]\d{1,2})?)/g)];
   if (dollarMatches.length > 0) {
     const valid = dollarMatches
-      .map(m => floorPrice(m[1].replace(',', '.')))
+      .map(m => floorPrice(m[1].replace(/,/g, '')))
       .filter(n => n >= 5);
     if (valid.length > 0) return String(valid[0]);
   }
