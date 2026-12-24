@@ -339,9 +339,10 @@ function createZoomedPriceBandDataUrl(dataUrl) {
       const h = img.naturalHeight || img.height;
       if (!w || !h) return resolve(dataUrl);
 
-      const cropY = Math.floor(h * 0.42);
+      // Empezar desde 25% de la altura para no cortar el primer dígito del precio (ej. 580 o 654)
+      const cropY = Math.floor(h * 0.25);
       const cropH = Math.max(1, h - cropY);
-      const scale = 3;
+      const scale = 4;
 
       const canvas = document.createElement('canvas');
       canvas.width = w * scale;
@@ -349,12 +350,53 @@ function createZoomedPriceBandDataUrl(dataUrl) {
       const ctx = canvas.getContext('2d');
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
+      ctx.filter = 'contrast(1.45) brightness(1.05)';
       ctx.drawImage(img, 0, cropY, w, cropH, 0, 0, canvas.width, canvas.height);
       resolve(canvas.toDataURL('image/png'));
     };
     img.onerror = () => resolve(dataUrl);
     img.src = dataUrl;
   });
+}
+
+function parseBestSalePrice(bandText, fullText) {
+  const candidates = [];
+
+  const collectFrom = (txt, weight) => {
+    if (!txt) return;
+    const mxnList = [...txt.matchAll(/(?:MXN|\$?\s*MXN)\s*\$?\s*(\d{1,4}(?:[.,]\d{1,2})?)/gi)];
+    mxnList.forEach((m, idx) => {
+      const p = floorPrice(m[1].replace(/,/g, ''));
+      if (p >= 10) candidates.push({ price: p, score: weight - idx * 15 });
+    });
+
+    const numList = [...txt.matchAll(/\b(\d{2,4})(?:[.,]\d{1,2})?\b/g)];
+    numList.forEach((m, idx) => {
+      const p = floorPrice(m[1]);
+      if (p >= 10 && p <= 9999) candidates.push({ price: p, score: (weight - 20) - idx * 10 });
+    });
+  };
+
+  collectFrom(bandText, 100);
+  collectFrom(fullText, 60);
+
+  if (candidates.length === 0) return '';
+
+  // Si hay un candidato muy alto (> 850) y otro candidato razonable de prenda (< 850) con buen puntaje,
+  // evitar quedarnos con el tachado inflado cuando la franja recortada encontró precio
+  const bandValid = candidates.filter(c => c.score >= 80);
+  if (bandValid.length > 0) {
+    bandValid.sort((a, b) => b.score - a.score);
+    const top = bandValid[0];
+    const smallerGood = bandValid.find(c => c.price < top.price && c.price >= 20 && (top.score - c.score) <= 25);
+    if (smallerGood && top.price >= 900) {
+      return String(smallerGood.price);
+    }
+    return String(top.price);
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  return String(candidates[0].price);
 }
 
 async function runOcrOnStagedImage(tmpId) {
@@ -383,16 +425,7 @@ async function runOcrOnStagedImage(tmpId) {
 
     const priceText = (priceRes?.data?.text || '').replace(/\s+/g, ' ').trim();
     const fullText = (fullRes?.data?.text || '').replace(/\s+/g, ' ').trim();
-
-    const priceFromBand = extractPriceFromText(priceText) || (() => {
-      const m = priceText.match(/\b(\d{2,4})(?:[.,]\d{1,2})?\b/);
-      if (!m) return '';
-      const p = floorPrice(m[1]);
-      return p >= 5 ? String(p) : '';
-    })();
-
-    const priceFromFull = extractPriceFromText(fullText);
-    const detectedPrice = priceFromBand || priceFromFull;
+    const detectedPrice = parseBestSalePrice(priceText, fullText);
 
     currentTarget.ocrText = fullText || priceText;
     if (detectedPrice && (!currentTarget.price || Number(currentTarget.price) === 0)) {
