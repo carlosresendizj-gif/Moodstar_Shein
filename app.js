@@ -169,44 +169,44 @@ function normalizeText(str) {
     .trim();
 }
 
-function extractPriceFromText(text) {
-  const clean = String(text || '');
+// Extrae precios enteros válidos (>= 20) evitando centavos sueltos o porcentajes
+function extractValidPricesFromText(text) {
+  const clean = String(text || '')
+    .replace(/[-+]\s*\d+\s*%/g, ' ')
+    .replace(/\b\d+\s*%/g, ' ')
+    .replace(/\b\d{1,3}\s*k\+/gi, ' ');
 
-  const mxnMatches = [...clean.matchAll(/(?:MXN|\$?\s*MXN)\s*\$?\s*(\d{1,4}(?:[.,]\d{1,2})?)/gi)];
-  if (mxnMatches.length > 0) {
-    for (const m of mxnMatches) {
-      const val = floorPrice(m[1].replace(/,/g, ''));
-      if (val >= 5) return String(val);
+  const results = [];
+
+  // 1. Montos explícitos con MXN (ej. $MXN297.53, MXN654.40, $MXN1,006.00)
+  const mxnMatches = [...clean.matchAll(/(?:\$\s*)?MXN\s*\$?\s*(\d{1,2}(?:,\d{3})+|\d{2,4})(?:[.,](\d{1,2}))?/gi)];
+  mxnMatches.forEach((m, idx) => {
+    const intPart = parseInt(String(m[1]).replace(/,/g, ''), 10);
+    if (!Number.isNaN(intPart) && intPart >= 20 && intPart <= 9999) {
+      results.push({ value: intPart, explicitMxn: true, order: idx });
     }
-  }
+  });
 
-  const dollarMatches = [...clean.matchAll(/\$\s*(\d{1,4}(?:[.,]\d{1,2})?)/g)];
-  if (dollarMatches.length > 0) {
-    const valid = dollarMatches
-      .map(m => floorPrice(m[1].replace(/,/g, '')))
-      .filter(n => n >= 5);
-    if (valid.length > 0) return String(valid[0]);
-  }
+  // 2. Montos con signo $ (ej. $297.53)
+  const dollarMatches = [...clean.matchAll(/\$\s*(\d{1,2}(?:,\d{3})+|\d{2,4})(?:[.,](\d{1,2}))?/g)];
+  dollarMatches.forEach((m, idx) => {
+    const intPart = parseInt(String(m[1]).replace(/,/g, ''), 10);
+    if (!Number.isNaN(intPart) && intPart >= 20 && intPart <= 9999) {
+      results.push({ value: intPart, explicitMxn: false, order: idx + 10 });
+    }
+  });
 
-  return '';
+  return results;
+}
+
+function extractPriceFromText(text) {
+  const list = extractValidPricesFromText(text);
+  if (list.length === 0) return '';
+  return String(list[0].value);
 }
 
 function extractPriceCandidates(text) {
-  const clean = String(text || '');
-  const found = [];
-  const mxnMatches = [...clean.matchAll(/(?:MXN|\$?\s*MXN)\s*\$?\s*(\d{1,4}(?:[.,]\d{1,2})?)/gi)];
-  mxnMatches.forEach(m => {
-    const p = floorPrice(m[1].replace(/,/g, ''));
-    if (p > 0) found.push(p);
-  });
-
-  const dollarMatches = [...clean.matchAll(/\$\s*(\d{1,4}(?:[.,]\d{1,2})?)/g)];
-  dollarMatches.forEach(m => {
-    const p = floorPrice(m[1].replace(/,/g, ''));
-    if (p >= 5) found.push(p);
-  });
-
-  return found;
+  return extractValidPricesFromText(text).map(p => p.value);
 }
 
 async function waitForTesseract(maxRetries = 12, delayMs = 300) {
@@ -238,137 +238,81 @@ async function extractOcrFromDataUrl(dataUrl) {
   }
 }
 
-// --- División automática de capturas que contienen múltiples prendas apiladas ---
+// --- División conservadora: solo divide cuando hay múltiples prendas apiladas de verdad ---
 function splitMultiItemCanvas(canvas) {
   const w = canvas.width;
   const h = canvas.height;
-  if (!w || !h || h < 320) {
-    return [canvas.toDataURL('image/jpeg', 0.82)];
+  const fullDataUrl = canvas.toDataURL('image/jpeg', 0.85);
+  if (!w || !h || h < 420) {
+    return [fullDataUrl];
   }
 
   const ctx = canvas.getContext('2d');
   const imgData = ctx.getImageData(0, 0, w, h).data;
 
-  const rowScores = new Float32Array(h);
+  // Buscar franjas horizontales largas casi totalmente blancas/gris claro (separadores entre prendas)
+  const rowBlankRatio = new Float32Array(h);
   const sampleStepX = Math.max(1, Math.floor(w / 160));
 
   for (let y = 0; y < h; y++) {
-    let activePixels = 0;
+    let blankSamples = 0;
     let totalSamples = 0;
-    for (let x = Math.floor(w * 0.08); x < Math.floor(w * 0.92); x += sampleStepX) {
+    for (let x = Math.floor(w * 0.12); x < Math.floor(w * 0.92); x += sampleStepX) {
       const idx = (y * w + x) * 4;
       const r = imgData[idx];
       const g = imgData[idx + 1];
       const b = imgData[idx + 2];
-      const isNearWhite = r > 235 && g > 235 && b > 235;
-      const isGraySeparator = Math.abs(r - g) < 8 && Math.abs(g - b) < 8 && r >= 210 && r <= 245;
-      if (!isNearWhite && !isGraySeparator) {
-        activePixels++;
-      }
+      const isBlank = r >= 242 && g >= 242 && b >= 242;
+      if (isBlank) blankSamples++;
       totalSamples++;
     }
-    rowScores[y] = totalSamples > 0 ? activePixels / totalSamples : 0;
+    rowBlankRatio[y] = totalSamples > 0 ? blankSamples / totalSamples : 0;
   }
 
-  const smooth = new Float32Array(h);
-  for (let y = 0; y < h; y++) {
-    let sum = 0;
-    let cnt = 0;
-    for (let dy = -4; dy <= 4; dy++) {
-      const yy = y + dy;
-      if (yy >= 0 && yy < h) {
-        sum += rowScores[yy];
-        cnt++;
-      }
-    }
-    smooth[y] = cnt > 0 ? sum / cnt : 0;
-  }
+  // Requerir un separador blanco claro de al menos 16px para evitar cortar una prenda o encabezado normal
+  const minGapPx = 16;
+  const minPieceHeight = Math.max(180, Math.floor(h * 0.25));
+  const candidateCuts = [];
+  let gapStart = -1;
 
-  const minSegmentHeight = Math.max(120, Math.floor(h * 0.18));
-  const splitYs = [];
-  let inLowBand = false;
-  let bandStart = 0;
-
-  for (let y = Math.floor(h * 0.15); y < Math.floor(h * 0.86); y++) {
-    const isLow = smooth[y] < 0.08;
-    if (isLow && !inLowBand) {
-      inLowBand = true;
-      bandStart = y;
-    } else if (!isLow && inLowBand) {
-      inLowBand = false;
-      const mid = Math.floor((bandStart + y) / 2);
-      const prevSplit = splitYs.length > 0 ? splitYs[splitYs.length - 1] : 0;
-      if (mid - prevSplit >= minSegmentHeight && h - mid >= minSegmentHeight) {
-        splitYs.push(mid);
+  for (let y = Math.floor(h * 0.18); y < Math.floor(h * 0.85); y++) {
+    const isSeparatorRow = rowBlankRatio[y] >= 0.92;
+    if (isSeparatorRow && gapStart === -1) {
+      gapStart = y;
+    } else if (!isSeparatorRow && gapStart !== -1) {
+      const gapLen = y - gapStart;
+      if (gapLen >= minGapPx) {
+        const mid = Math.floor((gapStart + y) / 2);
+        const prev = candidateCuts.length > 0 ? candidateCuts[candidateCuts.length - 1] : 0;
+        if (mid - prev >= minPieceHeight && h - mid >= minPieceHeight) {
+          candidateCuts.push(mid);
+        }
       }
+      gapStart = -1;
     }
   }
 
-  let cuts = [0, ...splitYs, h];
-  if (cuts.length === 2 && h > w * 1.45 && h >= 540) {
-    const third = Math.floor(h / 3);
-    cuts = [0, third, third * 2, h];
+  // Solo aceptar cortes si hay al menos 2 segmentos válidos y ninguno es un encabezado delgadito (< 180px)
+  if (candidateCuts.length === 0) {
+    return [fullDataUrl];
   }
 
+  const cuts = [0, ...candidateCuts, h];
   const segments = [];
   for (let i = 0; i < cuts.length - 1; i++) {
     const sy = cuts[i];
     const sh = cuts[i + 1] - sy;
-    if (sh < 85) continue;
+    if (sh < minPieceHeight) {
+      return [fullDataUrl];
+    }
     const subCanvas = document.createElement('canvas');
     subCanvas.width = w;
     subCanvas.height = sh;
     subCanvas.getContext('2d').drawImage(canvas, 0, sy, w, sh, 0, 0, w, sh);
-    segments.push(subCanvas.toDataURL('image/jpeg', 0.82));
+    segments.push(subCanvas.toDataURL('image/jpeg', 0.85));
   }
 
-  return segments.length > 0 ? segments : [canvas.toDataURL('image/jpeg', 0.82)];
-}
-
-function buildOrangeMaskDataUrl(dataUrl) {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const w = img.naturalWidth || img.width;
-      const h = img.naturalHeight || img.height;
-      if (!w || !h) return resolve(dataUrl);
-
-      const scale = w < 600 ? 4 : 3;
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.min(2400, w * scale);
-      canvas.height = Math.min(2400, h * scale);
-      const ctx = canvas.getContext('2d');
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const d = imgData.data;
-
-      for (let i = 0; i < d.length; i += 4) {
-        const r = d[i];
-        const g = d[i + 1];
-        const b = d[i + 2];
-
-        const isOrange = r >= 165 && g >= 40 && g <= 185 && b <= 110 && (r - b) >= 80;
-
-        if (isOrange) {
-          d[i] = 0;
-          d[i + 1] = 0;
-          d[i + 2] = 0;
-        } else {
-          d[i] = 255;
-          d[i + 1] = 255;
-          d[i + 2] = 255;
-        }
-      }
-
-      ctx.putImageData(imgData, 0, 0);
-      resolve(canvas.toDataURL('image/png'));
-    };
-    img.onerror = () => resolve(dataUrl);
-    img.src = dataUrl;
-  });
+  return segments.length >= 2 ? segments : [fullDataUrl];
 }
 
 function createZoomedPriceBandDataUrl(dataUrl) {
@@ -379,10 +323,10 @@ function createZoomedPriceBandDataUrl(dataUrl) {
       const h = img.naturalHeight || img.height;
       if (!w || !h) return resolve(dataUrl);
 
-      const cropRatio = h < 140 ? 0.0 : 0.25;
-      const cropY = Math.floor(h * cropRatio);
+      // Tomar desde 22% hacia abajo para asegurar que entre el número completo (ej. 297 o 654)
+      const cropY = h < 150 ? 0 : Math.floor(h * 0.22);
       const cropH = Math.max(1, h - cropY);
-      const scale = w < 500 ? 4 : 3;
+      const scale = w < 650 ? 4 : 3;
 
       const canvas = document.createElement('canvas');
       canvas.width = Math.min(2400, w * scale);
@@ -390,7 +334,7 @@ function createZoomedPriceBandDataUrl(dataUrl) {
       const ctx = canvas.getContext('2d');
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      ctx.filter = 'contrast(1.45) brightness(1.05)';
+      ctx.filter = 'contrast(1.4) brightness(1.04)';
       ctx.drawImage(img, 0, cropY, w, cropH, 0, 0, canvas.width, canvas.height);
       resolve(canvas.toDataURL('image/png'));
     };
@@ -399,42 +343,27 @@ function createZoomedPriceBandDataUrl(dataUrl) {
   });
 }
 
-function parseBestSalePrice(bandText, fullText) {
-  const candidates = [];
+function resolveBestItemPrice(bandText, fullText) {
+  const bandPrices = extractValidPricesFromText(bandText);
+  const fullPrices = extractValidPricesFromText(fullText);
+  const pool = bandPrices.length > 0 ? bandPrices : fullPrices;
 
-  const collectFrom = (txt, weight) => {
-    if (!txt) return;
-    const mxnList = [...txt.matchAll(/(?:MXN|\$?\s*MXN)\s*\$?\s*(\d{1,4}(?:[.,]\d{1,2})?)/gi)];
-    mxnList.forEach((m, idx) => {
-      const p = floorPrice(m[1].replace(/,/g, ''));
-      if (p >= 10) candidates.push({ price: p, score: weight - idx * 15 });
-    });
+  if (pool.length === 0) return '';
 
-    const numList = [...txt.matchAll(/\b(\d{2,4})(?:[.,]\d{1,2})?\b/g)];
-    numList.forEach((m, idx) => {
-      const p = floorPrice(m[1]);
-      if (p >= 10 && p <= 9999) candidates.push({ price: p, score: (weight - 20) - idx * 10 });
-    });
-  };
-
-  collectFrom(bandText, 100);
-  collectFrom(fullText, 60);
-
-  if (candidates.length === 0) return '';
-
-  const bandValid = candidates.filter(c => c.score >= 80);
-  if (bandValid.length > 0) {
-    bandValid.sort((a, b) => b.score - a.score);
-    const top = bandValid[0];
-    const smallerGood = bandValid.find(c => c.price < top.price && c.price >= 20 && (top.score - c.score) <= 25);
-    if (smallerGood && top.price >= 900) {
-      return String(smallerGood.price);
+  // Si hay dos precios en el mismo bloque (ej. precio actual 297 y precio tachado 681, o 654 y 1006),
+  // el precio actual de SHEIN suele aparecer primero y/o ser menor que el precio tachado inflado
+  if (pool.length >= 2) {
+    const first = pool[0].value;
+    const second = pool[1].value;
+    if (second > first && second >= first * 1.35) {
+      return String(first);
     }
-    return String(top.price);
+    if (first > second && first >= 900 && second >= 20) {
+      return String(second);
+    }
   }
 
-  candidates.sort((a, b) => b.score - a.score);
-  return String(candidates[0].price);
+  return String(pool[0].value);
 }
 
 async function runOcrOnStagedImage(tmpId) {
@@ -452,11 +381,8 @@ async function runOcrOnStagedImage(tmpId) {
   }
 
   try {
-    const orangeSrc = await buildOrangeMaskDataUrl(target.dataUrl);
     const zoomedPriceSrc = await createZoomedPriceBandDataUrl(target.dataUrl);
-
-    const [orangeRes, cropRes, fullRes] = await Promise.all([
-      recognizeWithLangFallback(orangeSrc),
+    const [bandRes, fullRes] = await Promise.all([
       recognizeWithLangFallback(zoomedPriceSrc),
       recognizeWithLangFallback(target.dataUrl)
     ]);
@@ -464,25 +390,12 @@ async function runOcrOnStagedImage(tmpId) {
     const currentTarget = stagedImages.find(i => i.id === tmpId);
     if (!currentTarget) return;
 
-    const orangeText = (orangeRes?.data?.text || '').replace(/\s+/g, ' ').trim();
-    const cropText = (cropRes?.data?.text || '').replace(/\s+/g, ' ').trim();
+    const bandText = (bandRes?.data?.text || '').replace(/\s+/g, ' ').trim();
     const fullText = (fullRes?.data?.text || '').replace(/\s+/g, ' ').trim();
 
-    let detectedPrice = '';
-    const orangeMatch = orangeText.match(/\b(\d{2,4})(?:[.,]\d{1,2})?\b/);
-    if (orangeMatch) {
-      const p = floorPrice(orangeMatch[1]);
-      if (p >= 15) detectedPrice = String(p);
-    }
+    const detectedPrice = resolveBestItemPrice(bandText, fullText);
 
-    if (!detectedPrice) {
-      detectedPrice = parseBestSalePrice(cropText, fullText);
-    }
-    if (!detectedPrice) {
-      detectedPrice = extractPriceFromText(cropText) || extractPriceFromText(fullText);
-    }
-
-    currentTarget.ocrText = fullText || cropText || orangeText;
+    currentTarget.ocrText = fullText || bandText;
     if (detectedPrice && (!currentTarget.price || Number(currentTarget.price) === 0)) {
       currentTarget.price = detectedPrice;
     }
@@ -493,8 +406,8 @@ async function runOcrOnStagedImage(tmpId) {
         .replace(/Menos\s*del\s*\d+%\s*pagado/gi, '')
         .replace(/Casi\s*agotado/gi, '')
         .replace(/BLOCK\s*FRIDAY/gi, '')
-        .replace(/\$?\s*MXN\s*\d+(?:[.,]\d+)?/gi, '')
-        .replace(/\$\s*\d+(?:[.,]\d+)?/g, '')
+        .replace(/\$?\s*MXN\s*\d+(?:,\d{3})*(?:[.,]\d+)?/gi, '')
+        .replace(/\$\s*\d+(?:,\d{3})*(?:[.,]\d+)?/g, '')
         .replace(/[-+]\s*\d+\s*%/g, '')
         .replace(/\s+/g, ' ')
         .trim();
