@@ -206,11 +206,61 @@ async function waitForTesseract(maxRetries = 12, delayMs = 300) {
   return typeof Tesseract !== 'undefined';
 }
 
+function createOrangeFilteredDataUrl(dataUrl) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = imgData.data;
+
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i];
+        const g = d[i + 1];
+        const b = d[i + 2];
+
+        // Detectar tonos naranjas / rojo-naranja (ej. precio MXN en SHEIN)
+        const isOrange = r >= 170 && g >= 45 && g <= 175 && b <= 95 && (r - b) >= 90;
+
+        if (isOrange) {
+          // Oscurecer a negro para máximo contraste sobre fondo blanco
+          d[i] = 0;
+          d[i + 1] = 0;
+          d[i + 2] = 0;
+        } else {
+          // Volver blanco el resto para eliminar ruido y precio tachado gris
+          d[i] = 255;
+          d[i + 1] = 255;
+          d[i + 2] = 255;
+        }
+      }
+
+      ctx.putImageData(imgData, 0, 0);
+      resolve(canvas.toDataURL('image/png'));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+async function recognizeWithLangFallback(imageSrc) {
+  try {
+    return await Tesseract.recognize(imageSrc, 'spa+eng');
+  } catch (_) {
+    return await Tesseract.recognize(imageSrc, 'eng');
+  }
+}
+
 async function runOcrOnStagedImage(tmpId) {
   const target = stagedImages.find(i => i.id === tmpId);
   if (!target) return;
 
-  target.ocrStatus = 'Leyendo precio y texto...';
+  target.ocrStatus = 'Leyendo precio naranja y texto...';
   renderBatchPreviews();
 
   const ready = await waitForTesseract();
@@ -221,20 +271,27 @@ async function runOcrOnStagedImage(tmpId) {
   }
 
   try {
-    let res;
-    try {
-      res = await Tesseract.recognize(target.dataUrl, 'spa+eng');
-    } catch (_) {
-      res = await Tesseract.recognize(target.dataUrl, 'eng');
-    }
+    // 1. Intentar leer precio desde la versión filtrada por color naranja
+    const orangeSrc = await createOrangeFilteredDataUrl(target.dataUrl);
+    const orangeRes = await recognizeWithLangFallback(orangeSrc);
+    const orangeRaw = (orangeRes?.data?.text || '').replace(/\s+/g, ' ').trim();
+    const orangePrice = extractPriceFromText(orangeRaw) || (() => {
+      const m = orangeRaw.match(/(\d{2,4}(?:[.,]\d{1,2})?)/);
+      if (!m) return '';
+      const p = floorPrice(m[1].replace(',', '.'));
+      return p >= 5 ? String(p) : '';
+    })();
 
+    // 2. Leer imagen original para descripción y respaldo de precio
+    const normalRes = await recognizeWithLangFallback(target.dataUrl);
     const currentTarget = stagedImages.find(i => i.id === tmpId);
     if (!currentTarget) return;
 
-    const rawText = (res?.data?.text || '').replace(/\s+/g, ' ').trim();
-    const detectedPrice = extractPriceFromText(rawText);
+    const rawText = (normalRes?.data?.text || '').replace(/\s+/g, ' ').trim();
+    const fallbackPrice = extractPriceFromText(rawText);
+    const detectedPrice = orangePrice || fallbackPrice;
 
-    currentTarget.ocrText = rawText;
+    currentTarget.ocrText = rawText || orangeRaw;
     if (detectedPrice && (!currentTarget.price || Number(currentTarget.price) === 0)) {
       currentTarget.price = detectedPrice;
     }
