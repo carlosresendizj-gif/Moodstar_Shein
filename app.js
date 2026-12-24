@@ -1352,6 +1352,9 @@ function renderPackagesView(container, weekClients, query) {
       <button type="button" onclick="openPackageScanModal('')"
         class="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-xs font-bold transition flex items-center gap-1.5">
         <i data-lucide="package-plus" class="w-4 h-4"></i> Cargar Paquete (Fotos / Texto)
+        <button type="button" onclick="deletePackageRecord('${escapeHtml(code)}')" title="Eliminar paquete"
+  class="px-3 py-2 rounded-xl text-xs font-bold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 transition flex items-center gap-1.5">
+  <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Borrar
       </button>
     </div>
   `;
