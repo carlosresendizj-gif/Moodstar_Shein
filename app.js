@@ -153,15 +153,17 @@ function normalizeText(str) {
 function extractPriceFromText(text) {
   const clean = String(text || '');
   const mxnMatch = clean.match(/(?:MXN|\$?\s*MXN)\s*\$?\s*(\d{1,4}(?:[.,]\d{1,2})?)/i);
-  if (mxnMatch) return mxnMatch[1].replace(',', '.');
+  if (mxnMatch) {
+    const val = floorPrice(mxnMatch[1].replace(',', '.'));
+    return val > 0 ? String(val) : '';
+  }
 
   const dollarMatches = [...clean.matchAll(/\$\s*(\d{1,4}(?:[.,]\d{1,2})?)/g)];
   if (dollarMatches.length > 0) {
-    // Toma el primer precio razonable (mayor a 5 para evitar descuentos o porcentajes)
     const valid = dollarMatches
-      .map(m => parseFloat(m[1].replace(',', '.')))
-      .filter(n => !Number.isNaN(n) && n >= 5);
-    if (valid.length > 0) return valid[0].toFixed(2);
+      .map(m => floorPrice(m[1].replace(',', '.')))
+      .filter(n => n >= 5);
+    if (valid.length > 0) return String(valid[0]);
   }
 
   return '';
@@ -650,7 +652,7 @@ function saveItemEdits(e) {
   const item = items.find(i => i.id === id);
   if (!item) return;
   item.desc = document.getElementById('editItemDesc').value.trim();
-  item.price = parseFloat(document.getElementById('editItemPrice').value) || 0;
+ item.price = floorPrice(document.getElementById('editItemPrice').value);
   item.shippingType = document.getElementById('editItemShipping').value;
   if (item.shippingType === 'nacional') {
     item.packageCode = 'BOLSA-NAC';
@@ -713,9 +715,9 @@ function recalcModalTotals() {
   const clientName = (document.getElementById('orderClientInput')?.value || '').trim().toLowerCase();
   const existingOrder = clients.find(c => c.week === selectedWeek && c.name.toLowerCase() === clientName);
   const previousSum = existingOrder
-    ? items.filter(i => i.clientId === existingOrder.id).reduce((acc, i) => acc + (parseFloat(i.price) || 0), 0)
-    : 0;
-  const stagedSum = stagedImages.reduce((acc, img) => acc + (parseFloat(img.price) || 0), 0);
+  ? items.filter(i => i.clientId === existingOrder.id).reduce((acc, i) => acc + floorPrice(i.price), 0)
+  : 0;
+const stagedSum = stagedImages.reduce((acc, img) => acc + floorPrice(img.price), 0);
   const total = previousSum + stagedSum;
   const deposit = parseFloat(document.getElementById('orderDepositInput')?.value) || 0;
   const balance = Math.max(0, total - deposit);
@@ -956,7 +958,7 @@ function saveOrderWithCaptures(e) {
       shippingType,
       desc: imgObj.desc || `Prenda #${existingCount + index + 1}`,
       ocrText: imgObj.ocrText || '',
-      price: parseFloat(imgObj.price) || 0,
+      price: floorPrice(imgObj.price),
       packageCode,
       status: initialStatus,
       image: imgObj.dataUrl
@@ -1018,6 +1020,39 @@ function deleteClient(clientId) {
   if (!confirm('¿Eliminar este pedido y todas sus prendas?')) return;
   clients = clients.filter(c => c.id !== clientId);
   items = items.filter(i => i.clientId !== clientId);
+  persistData();
+}
+
+function floorPrice(val) {
+  const num = parseFloat(val);
+  if (Number.isNaN(num) || num <= 0) return 0;
+  return Math.floor(num);
+}
+
+function deletePackageRecord(packageCode) {
+  const cleanCode = String(packageCode || '').trim();
+  if (!cleanCode) return;
+  if (!confirm(`¿Eliminar el paquete "${cleanCode}" (su lista de texto y capturas) de "${selectedWeek}"?`)) return;
+
+  if (packageCapturesByWeek[selectedWeek]) {
+    delete packageCapturesByWeek[selectedWeek][cleanCode];
+  }
+  if (packageTextsByWeek[selectedWeek]) {
+    delete packageTextsByWeek[selectedWeek][cleanCode];
+  }
+
+  items.forEach(item => {
+    if (
+      item.week === selectedWeek &&
+      item.shippingType !== 'nacional' &&
+      (item.packageCode || 'SIN GUÍA') === cleanCode
+    ) {
+      item.packageCode = 'SIN GUÍA';
+      if (item.status === 'en_camino') item.status = 'pendiente';
+    }
+  });
+
+  detectedMatches = detectedMatches.filter(m => m.packageCode !== cleanCode);
   persistData();
 }
 
@@ -1094,7 +1129,8 @@ function renderKPIs() {
 
 function renderItemCard(item, clientName, idx) {
   const isNacional = item.shippingType === 'nacional';
-  const priceLabel = item.price > 0 ? `$${Number(item.price).toFixed(2)}` : '';
+  const roundedItemPrice = floorPrice(item.price);
+const priceLabel = roundedItemPrice > 0 ? `$${roundedItemPrice}` : '';
   const receivedBadge = item.status === 'recibido' && item.receivedAt
     ? `<p class="text-[10px] text-emerald-300/90 text-center font-medium">📅 ${escapeHtml(formatReceivedDate(item.receivedAt))}</p>`
     : '';
@@ -1199,7 +1235,7 @@ function renderClientsView(container, weekClients, query, statusFilter) {
     );
     if (query && !matchesClient && !matchesItem) return;
 
-    const autoTotal = clientItems.reduce((sum, i) => sum + (Number(i.price) || 0), 0);
+    const autoTotal = clientItems.reduce((sum, i) => sum + floorPrice(i.price), 0);
     const deposit = Number(client.deposit) || 0;
     const balance = Math.max(0, autoTotal - deposit);
     const progressPct = state.totalCount > 0 ? Math.round((state.receivedCount / state.totalCount) * 100) : 0;
