@@ -242,19 +242,18 @@ async function extractOcrFromDataUrl(dataUrl) {
 function splitMultiItemCanvas(canvas) {
   const w = canvas.width;
   const h = canvas.height;
-  if (!w || !h || h < 260) {
+  if (!w || !h || h < 320) {
     return [canvas.toDataURL('image/jpeg', 0.82)];
   }
 
   const ctx = canvas.getContext('2d');
   const imgData = ctx.getImageData(0, 0, w, h).data;
 
-  // Calcular variación/densidad horizontal por fila para ubicar separadores entre prendas
   const rowScores = new Float32Array(h);
   const sampleStepX = Math.max(1, Math.floor(w / 160));
 
   for (let y = 0; y < h; y++) {
-    let nonWhiteOrContrast = 0;
+    let activePixels = 0;
     let totalSamples = 0;
     for (let x = Math.floor(w * 0.08); x < Math.floor(w * 0.92); x += sampleStepX) {
       const idx = (y * w + x) * 4;
@@ -264,14 +263,13 @@ function splitMultiItemCanvas(canvas) {
       const isNearWhite = r > 235 && g > 235 && b > 235;
       const isGraySeparator = Math.abs(r - g) < 8 && Math.abs(g - b) < 8 && r >= 210 && r <= 245;
       if (!isNearWhite && !isGraySeparator) {
-        nonWhiteOrContrast++;
+        activePixels++;
       }
       totalSamples++;
     }
-    rowScores[y] = totalSamples > 0 ? nonWhiteOrContrast / totalSamples : 0;
+    rowScores[y] = totalSamples > 0 ? activePixels / totalSamples : 0;
   }
 
-  // Suavizar con ventana de 9px
   const smooth = new Float32Array(h);
   for (let y = 0; y < h; y++) {
     let sum = 0;
@@ -286,13 +284,12 @@ function splitMultiItemCanvas(canvas) {
     smooth[y] = cnt > 0 ? sum / cnt : 0;
   }
 
-  // Buscar valles de baja densidad de contenido separando bloques de prendas
-  const minSegmentHeight = Math.max(110, Math.floor(h * 0.18));
+  const minSegmentHeight = Math.max(120, Math.floor(h * 0.18));
   const splitYs = [];
   let inLowBand = false;
   let bandStart = 0;
 
-  for (let y = Math.floor(h * 0.14); y < Math.floor(h * 0.88); y++) {
+  for (let y = Math.floor(h * 0.15); y < Math.floor(h * 0.86); y++) {
     const isLow = smooth[y] < 0.08;
     if (isLow && !inLowBand) {
       inLowBand = true;
@@ -307,20 +304,17 @@ function splitMultiItemCanvas(canvas) {
     }
   }
 
-  // Si la imagen es alta y no detectó separadores claros, dividir en tercios cuando sea lista vertical
   let cuts = [0, ...splitYs, h];
-  if (cuts.length === 2 && h > w * 1.15) {
+  if (cuts.length === 2 && h > w * 1.45 && h >= 540) {
     const third = Math.floor(h / 3);
-    if (third >= 95) {
-      cuts = [0, third, third * 2, h];
-    }
+    cuts = [0, third, third * 2, h];
   }
 
   const segments = [];
   for (let i = 0; i < cuts.length - 1; i++) {
     const sy = cuts[i];
     const sh = cuts[i + 1] - sy;
-    if (sh < 65) continue;
+    if (sh < 85) continue;
     const subCanvas = document.createElement('canvas');
     subCanvas.width = w;
     subCanvas.height = sh;
@@ -331,6 +325,52 @@ function splitMultiItemCanvas(canvas) {
   return segments.length > 0 ? segments : [canvas.toDataURL('image/jpeg', 0.82)];
 }
 
+function buildOrangeMaskDataUrl(dataUrl) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      if (!w || !h) return resolve(dataUrl);
+
+      const scale = w < 600 ? 4 : 3;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.min(2400, w * scale);
+      canvas.height = Math.min(2400, h * scale);
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = imgData.data;
+
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i];
+        const g = d[i + 1];
+        const b = d[i + 2];
+
+        const isOrange = r >= 165 && g >= 40 && g <= 185 && b <= 110 && (r - b) >= 80;
+
+        if (isOrange) {
+          d[i] = 0;
+          d[i + 1] = 0;
+          d[i + 2] = 0;
+        } else {
+          d[i] = 255;
+          d[i + 1] = 255;
+          d[i + 2] = 255;
+        }
+      }
+
+      ctx.putImageData(imgData, 0, 0);
+      resolve(canvas.toDataURL('image/png'));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 function createZoomedPriceBandDataUrl(dataUrl) {
   return new Promise((resolve) => {
     const img = new Image();
@@ -339,14 +379,14 @@ function createZoomedPriceBandDataUrl(dataUrl) {
       const h = img.naturalHeight || img.height;
       if (!w || !h) return resolve(dataUrl);
 
-      // Empezar desde 25% de la altura para no cortar el primer dígito del precio (ej. 580 o 654)
-      const cropY = Math.floor(h * 0.25);
+      const cropRatio = h < 140 ? 0.0 : 0.25;
+      const cropY = Math.floor(h * cropRatio);
       const cropH = Math.max(1, h - cropY);
-      const scale = 4;
+      const scale = w < 500 ? 4 : 3;
 
       const canvas = document.createElement('canvas');
-      canvas.width = w * scale;
-      canvas.height = cropH * scale;
+      canvas.width = Math.min(2400, w * scale);
+      canvas.height = Math.min(2400, cropH * scale);
       const ctx = canvas.getContext('2d');
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
@@ -382,8 +422,6 @@ function parseBestSalePrice(bandText, fullText) {
 
   if (candidates.length === 0) return '';
 
-  // Si hay un candidato muy alto (> 850) y otro candidato razonable de prenda (< 850) con buen puntaje,
-  // evitar quedarnos con el tachado inflado cuando la franja recortada encontró precio
   const bandValid = candidates.filter(c => c.score >= 80);
   if (bandValid.length > 0) {
     bandValid.sort((a, b) => b.score - a.score);
@@ -414,8 +452,11 @@ async function runOcrOnStagedImage(tmpId) {
   }
 
   try {
+    const orangeSrc = await buildOrangeMaskDataUrl(target.dataUrl);
     const zoomedPriceSrc = await createZoomedPriceBandDataUrl(target.dataUrl);
-    const [priceRes, fullRes] = await Promise.all([
+
+    const [orangeRes, cropRes, fullRes] = await Promise.all([
+      recognizeWithLangFallback(orangeSrc),
       recognizeWithLangFallback(zoomedPriceSrc),
       recognizeWithLangFallback(target.dataUrl)
     ]);
@@ -423,11 +464,25 @@ async function runOcrOnStagedImage(tmpId) {
     const currentTarget = stagedImages.find(i => i.id === tmpId);
     if (!currentTarget) return;
 
-    const priceText = (priceRes?.data?.text || '').replace(/\s+/g, ' ').trim();
+    const orangeText = (orangeRes?.data?.text || '').replace(/\s+/g, ' ').trim();
+    const cropText = (cropRes?.data?.text || '').replace(/\s+/g, ' ').trim();
     const fullText = (fullRes?.data?.text || '').replace(/\s+/g, ' ').trim();
-    const detectedPrice = parseBestSalePrice(priceText, fullText);
 
-    currentTarget.ocrText = fullText || priceText;
+    let detectedPrice = '';
+    const orangeMatch = orangeText.match(/\b(\d{2,4})(?:[.,]\d{1,2})?\b/);
+    if (orangeMatch) {
+      const p = floorPrice(orangeMatch[1]);
+      if (p >= 15) detectedPrice = String(p);
+    }
+
+    if (!detectedPrice) {
+      detectedPrice = parseBestSalePrice(cropText, fullText);
+    }
+    if (!detectedPrice) {
+      detectedPrice = extractPriceFromText(cropText) || extractPriceFromText(fullText);
+    }
+
+    currentTarget.ocrText = fullText || cropText || orangeText;
     if (detectedPrice && (!currentTarget.price || Number(currentTarget.price) === 0)) {
       currentTarget.price = detectedPrice;
     }
@@ -885,7 +940,6 @@ function saveItemEdits(e) {
   persistData();
 }
 
-// Asignación rápida de paquete directo desde una tarjeta de prenda
 function quickAssignItemPackage(itemId, rawCode) {
   const item = items.find(i => i.id === itemId);
   if (!item) return;
@@ -1078,7 +1132,6 @@ function compressAndStageImage(file) {
       canvas.height = Math.max(1, Math.round(img.height * scale));
       canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
 
-      // Dividir automáticamente si la captura contiene varias prendas apiladas
       const splitDataUrls = splitMultiItemCanvas(canvas);
       splitDataUrls.forEach((pieceDataUrl, idx) => {
         const tmpId = 'tmp_' + Date.now() + '_' + idx + '_' + Math.random().toString(36).slice(2, 6);
