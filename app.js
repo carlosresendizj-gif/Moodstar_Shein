@@ -169,22 +169,17 @@ function normalizeText(str) {
     .trim();
 }
 
-// --- OCR automático con Tesseract.js ---
 function extractPriceFromText(text) {
   const clean = String(text || '');
 
-  // 1. Buscar primero patrones explícitos con MXN (ej. MXN654.40 o MXN 654)
   const mxnMatches = [...clean.matchAll(/(?:MXN|\$?\s*MXN)\s*\$?\s*(\d{1,4}(?:[.,]\d{1,2})?)/gi)];
   if (mxnMatches.length > 0) {
-    // Tomar el primer precio válido con MXN (suele ser el precio actual antes del tachado)
     for (const m of mxnMatches) {
-      const normalizedNum = m[1].replace(/,/g, '');
-      const val = floorPrice(normalizedNum);
+      const val = floorPrice(m[1].replace(/,/g, ''));
       if (val >= 5) return String(val);
     }
   }
 
-  // 2. Respaldo: buscar montos con $ evitando números grandes de lista si hay varios
   const dollarMatches = [...clean.matchAll(/\$\s*(\d{1,4}(?:[.,]\d{1,2})?)/g)];
   if (dollarMatches.length > 0) {
     const valid = dollarMatches
@@ -194,6 +189,24 @@ function extractPriceFromText(text) {
   }
 
   return '';
+}
+
+function extractPriceCandidates(text) {
+  const clean = String(text || '');
+  const found = [];
+  const mxnMatches = [...clean.matchAll(/(?:MXN|\$?\s*MXN)\s*\$?\s*(\d{1,4}(?:[.,]\d{1,2})?)/gi)];
+  mxnMatches.forEach(m => {
+    const p = floorPrice(m[1].replace(/,/g, ''));
+    if (p > 0) found.push(p);
+  });
+
+  const dollarMatches = [...clean.matchAll(/\$\s*(\d{1,4}(?:[.,]\d{1,2})?)/g)];
+  dollarMatches.forEach(m => {
+    const p = floorPrice(m[1].replace(/,/g, ''));
+    if (p >= 5) found.push(p);
+  });
+
+  return found;
 }
 
 async function waitForTesseract(maxRetries = 12, delayMs = 300) {
@@ -206,48 +219,6 @@ async function waitForTesseract(maxRetries = 12, delayMs = 300) {
   return typeof Tesseract !== 'undefined';
 }
 
-function createOrangeFilteredDataUrl(dataUrl) {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const canvas = document.createElement('canvas');
-      canvas.width = img.width;
-      canvas.height = img.height;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0);
-
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const d = imgData.data;
-
-      for (let i = 0; i < d.length; i += 4) {
-        const r = d[i];
-        const g = d[i + 1];
-        const b = d[i + 2];
-
-        // Detectar tonos naranjas / rojo-naranja (ej. precio MXN en SHEIN)
-        const isOrange = r >= 170 && g >= 45 && g <= 175 && b <= 95 && (r - b) >= 90;
-
-        if (isOrange) {
-          // Oscurecer a negro para máximo contraste sobre fondo blanco
-          d[i] = 0;
-          d[i + 1] = 0;
-          d[i + 2] = 0;
-        } else {
-          // Volver blanco el resto para eliminar ruido y precio tachado gris
-          d[i] = 255;
-          d[i + 1] = 255;
-          d[i + 2] = 255;
-        }
-      }
-
-      ctx.putImageData(imgData, 0, 0);
-      resolve(canvas.toDataURL('image/png'));
-    };
-    img.onerror = () => resolve(dataUrl);
-    img.src = dataUrl;
-  });
-}
-
 async function recognizeWithLangFallback(imageSrc) {
   try {
     return await Tesseract.recognize(imageSrc, 'spa+eng');
@@ -256,11 +227,141 @@ async function recognizeWithLangFallback(imageSrc) {
   }
 }
 
+async function extractOcrFromDataUrl(dataUrl) {
+  const ready = await waitForTesseract();
+  if (!ready || !dataUrl) return '';
+  try {
+    const res = await recognizeWithLangFallback(dataUrl);
+    return (res?.data?.text || '').replace(/\s+/g, ' ').trim();
+  } catch (_) {
+    return '';
+  }
+}
+
+// --- División automática de capturas que contienen múltiples prendas apiladas ---
+function splitMultiItemCanvas(canvas) {
+  const w = canvas.width;
+  const h = canvas.height;
+  if (!w || !h || h < 260) {
+    return [canvas.toDataURL('image/jpeg', 0.82)];
+  }
+
+  const ctx = canvas.getContext('2d');
+  const imgData = ctx.getImageData(0, 0, w, h).data;
+
+  // Calcular variación/densidad horizontal por fila para ubicar separadores entre prendas
+  const rowScores = new Float32Array(h);
+  const sampleStepX = Math.max(1, Math.floor(w / 160));
+
+  for (let y = 0; y < h; y++) {
+    let nonWhiteOrContrast = 0;
+    let totalSamples = 0;
+    for (let x = Math.floor(w * 0.08); x < Math.floor(w * 0.92); x += sampleStepX) {
+      const idx = (y * w + x) * 4;
+      const r = imgData[idx];
+      const g = imgData[idx + 1];
+      const b = imgData[idx + 2];
+      const isNearWhite = r > 235 && g > 235 && b > 235;
+      const isGraySeparator = Math.abs(r - g) < 8 && Math.abs(g - b) < 8 && r >= 210 && r <= 245;
+      if (!isNearWhite && !isGraySeparator) {
+        nonWhiteOrContrast++;
+      }
+      totalSamples++;
+    }
+    rowScores[y] = totalSamples > 0 ? nonWhiteOrContrast / totalSamples : 0;
+  }
+
+  // Suavizar con ventana de 9px
+  const smooth = new Float32Array(h);
+  for (let y = 0; y < h; y++) {
+    let sum = 0;
+    let cnt = 0;
+    for (let dy = -4; dy <= 4; dy++) {
+      const yy = y + dy;
+      if (yy >= 0 && yy < h) {
+        sum += rowScores[yy];
+        cnt++;
+      }
+    }
+    smooth[y] = cnt > 0 ? sum / cnt : 0;
+  }
+
+  // Buscar valles de baja densidad de contenido separando bloques de prendas
+  const minSegmentHeight = Math.max(110, Math.floor(h * 0.18));
+  const splitYs = [];
+  let inLowBand = false;
+  let bandStart = 0;
+
+  for (let y = Math.floor(h * 0.14); y < Math.floor(h * 0.88); y++) {
+    const isLow = smooth[y] < 0.08;
+    if (isLow && !inLowBand) {
+      inLowBand = true;
+      bandStart = y;
+    } else if (!isLow && inLowBand) {
+      inLowBand = false;
+      const mid = Math.floor((bandStart + y) / 2);
+      const prevSplit = splitYs.length > 0 ? splitYs[splitYs.length - 1] : 0;
+      if (mid - prevSplit >= minSegmentHeight && h - mid >= minSegmentHeight) {
+        splitYs.push(mid);
+      }
+    }
+  }
+
+  // Si la imagen es alta y no detectó separadores claros, dividir en tercios cuando sea lista vertical
+  let cuts = [0, ...splitYs, h];
+  if (cuts.length === 2 && h > w * 1.15) {
+    const third = Math.floor(h / 3);
+    if (third >= 95) {
+      cuts = [0, third, third * 2, h];
+    }
+  }
+
+  const segments = [];
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const sy = cuts[i];
+    const sh = cuts[i + 1] - sy;
+    if (sh < 65) continue;
+    const subCanvas = document.createElement('canvas');
+    subCanvas.width = w;
+    subCanvas.height = sh;
+    subCanvas.getContext('2d').drawImage(canvas, 0, sy, w, sh, 0, 0, w, sh);
+    segments.push(subCanvas.toDataURL('image/jpeg', 0.82));
+  }
+
+  return segments.length > 0 ? segments : [canvas.toDataURL('image/jpeg', 0.82)];
+}
+
+function createZoomedPriceBandDataUrl(dataUrl) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      if (!w || !h) return resolve(dataUrl);
+
+      const cropY = Math.floor(h * 0.42);
+      const cropH = Math.max(1, h - cropY);
+      const scale = 3;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = w * scale;
+      canvas.height = cropH * scale;
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, cropY, w, cropH, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/png'));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 async function runOcrOnStagedImage(tmpId) {
   const target = stagedImages.find(i => i.id === tmpId);
   if (!target) return;
 
-  target.ocrStatus = 'Leyendo precio naranja y texto...';
+  target.ocrStatus = 'Leyendo prenda y precio...';
   renderBatchPreviews();
 
   const ready = await waitForTesseract();
@@ -271,38 +372,45 @@ async function runOcrOnStagedImage(tmpId) {
   }
 
   try {
-    // 1. Intentar leer precio desde la versión filtrada por color naranja
-    const orangeSrc = await createOrangeFilteredDataUrl(target.dataUrl);
-    const orangeRes = await recognizeWithLangFallback(orangeSrc);
-    const orangeRaw = (orangeRes?.data?.text || '').replace(/\s+/g, ' ').trim();
-    const orangePrice = extractPriceFromText(orangeRaw) || (() => {
-      const m = orangeRaw.match(/(\d{2,4}(?:[.,]\d{1,2})?)/);
-      if (!m) return '';
-      const p = floorPrice(m[1].replace(',', '.'));
-      return p >= 5 ? String(p) : '';
-    })();
+    const zoomedPriceSrc = await createZoomedPriceBandDataUrl(target.dataUrl);
+    const [priceRes, fullRes] = await Promise.all([
+      recognizeWithLangFallback(zoomedPriceSrc),
+      recognizeWithLangFallback(target.dataUrl)
+    ]);
 
-    // 2. Leer imagen original para descripción y respaldo de precio
-    const normalRes = await recognizeWithLangFallback(target.dataUrl);
     const currentTarget = stagedImages.find(i => i.id === tmpId);
     if (!currentTarget) return;
 
-    const rawText = (normalRes?.data?.text || '').replace(/\s+/g, ' ').trim();
-    const fallbackPrice = extractPriceFromText(rawText);
-    const detectedPrice = orangePrice || fallbackPrice;
+    const priceText = (priceRes?.data?.text || '').replace(/\s+/g, ' ').trim();
+    const fullText = (fullRes?.data?.text || '').replace(/\s+/g, ' ').trim();
 
-    currentTarget.ocrText = rawText || orangeRaw;
+    const priceFromBand = extractPriceFromText(priceText) || (() => {
+      const m = priceText.match(/\b(\d{2,4})(?:[.,]\d{1,2})?\b/);
+      if (!m) return '';
+      const p = floorPrice(m[1]);
+      return p >= 5 ? String(p) : '';
+    })();
+
+    const priceFromFull = extractPriceFromText(fullText);
+    const detectedPrice = priceFromBand || priceFromFull;
+
+    currentTarget.ocrText = fullText || priceText;
     if (detectedPrice && (!currentTarget.price || Number(currentTarget.price) === 0)) {
       currentTarget.price = detectedPrice;
     }
 
-    if (!currentTarget.desc && rawText) {
-      const cleanedDesc = rawText
+    if (!currentTarget.desc && fullText) {
+      const cleanedDesc = fullText
+        .replace(/30D\s*m[aá]s\s*bajo/gi, '')
+        .replace(/Menos\s*del\s*\d+%\s*pagado/gi, '')
+        .replace(/Casi\s*agotado/gi, '')
+        .replace(/BLOCK\s*FRIDAY/gi, '')
         .replace(/\$?\s*MXN\s*\d+(?:[.,]\d+)?/gi, '')
         .replace(/\$\s*\d+(?:[.,]\d+)?/g, '')
+        .replace(/[-+]\s*\d+\s*%/g, '')
         .replace(/\s+/g, ' ')
         .trim();
-      currentTarget.desc = cleanedDesc.slice(0, 55);
+      currentTarget.desc = cleanedDesc.slice(0, 60);
     }
 
     currentTarget.ocrStatus = detectedPrice
@@ -455,40 +563,6 @@ function autoCleanPackageTextarea() {
   }
 }
 
-// --- Detección de prendas por TEXTO + COLOR/FOTO ---
-function computeColorFingerprint(imgElement, sx = 0, sy = 0, sw = null, sh = null) {
-  const width = sw || imgElement.naturalWidth || imgElement.width;
-  const height = sh || imgElement.naturalHeight || imgElement.height;
-  if (!width || !height) return null;
-
-  const canvas = document.createElement('canvas');
-  canvas.width = 6;
-  canvas.height = 6;
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(imgElement, sx, sy, width, height, 0, 0, 6, 6);
-  const data = ctx.getImageData(0, 0, 6, 6).data;
-  const vec = [];
-  for (let i = 0; i < data.length; i += 4) vec.push(data[i], data[i + 1], data[i + 2]);
-  return vec;
-}
-
-function similarityScore(vecA, vecB) {
-  if (!vecA || !vecB || vecA.length !== vecB.length) return 0;
-  let diffSum = 0;
-  for (let i = 0; i < vecA.length; i++) diffSum += Math.abs(vecA[i] - vecB[i]);
-  return Math.max(0, Math.round((1 - diffSum / (vecA.length * 255)) * 100));
-}
-
-function loadImageObj(src) {
-  return new Promise((resolve) => {
-    const im = new Image();
-    im.crossOrigin = 'anonymous';
-    im.onload = () => resolve(im);
-    im.onerror = () => resolve(null);
-    im.src = src;
-  });
-}
-
 function computeTextMatchScore(itemText, pkgLines) {
   const normItem = normalizeText(itemText);
   if (!normItem || normItem.length < 4) return { score: 0, line: '' };
@@ -513,9 +587,15 @@ function computeTextMatchScore(itemText, pkgLines) {
   return { score: bestScore, line: bestLine };
 }
 
+function isTrackingScreenshotText(text) {
+  const norm = normalizeText(text || '');
+  return /(seguimiento|imile|prueba de entrega|en transito|detalles de logistica|paquete \d+ \(\d+ items\)|entregado en \d+)/i.test(norm);
+}
+
 async function detectMatchingItemsForPackage(packageCode) {
+  const weekPkgCaptures = (packageCapturesByWeek[selectedWeek] && packageCapturesByWeek[selectedWeek][packageCode]) || [];
   const rawPkgText = (packageTextsByWeek[selectedWeek] && packageTextsByWeek[selectedWeek][packageCode]) || '';
-  const pkgLines = rawPkgText
+  let pkgLines = rawPkgText
     .split(/\r?\n/)
     .map(l => l.trim())
     .filter(l => l.length > 2);
@@ -527,8 +607,24 @@ async function detectMatchingItemsForPackage(packageCode) {
       isUnassignedPackageCode(i.packageCode)
   );
 
-  // Sin texto del paquete o sin prendas pendientes por asignar, no generar matches por color de foto
-  if (pkgLines.length === 0 || candidateItems.length === 0) {
+  if (candidateItems.length === 0 || (pkgLines.length === 0 && weekPkgCaptures.length === 0)) {
+    detectedMatches = [];
+    renderApp();
+    return;
+  }
+
+  if (pkgLines.length === 0 && weekPkgCaptures.length > 0) {
+    const ocrResults = [];
+    for (const capSrc of weekPkgCaptures) {
+      const txt = await extractOcrFromDataUrl(capSrc);
+      if (txt && !isTrackingScreenshotText(txt)) {
+        ocrResults.push(txt);
+      }
+    }
+    pkgLines = ocrResults;
+  }
+
+  if (pkgLines.length === 0) {
     detectedMatches = [];
     renderApp();
     return;
@@ -536,12 +632,15 @@ async function detectMatchingItemsForPackage(packageCode) {
 
   const pkgCorpus = pkgLines.join(' \n ');
   const normPkgCorpus = normalizeText(pkgCorpus);
-  const pkgPrices = typeof extractPriceCandidates === 'function'
-    ? extractPriceCandidates(pkgCorpus)
-    : [];
+  const pkgPrices = extractPriceCandidates(pkgCorpus);
   const matches = [];
 
   for (const item of candidateItems) {
+    if (!item.ocrText && item.image) {
+      const itemOcr = await extractOcrFromDataUrl(item.image);
+      if (itemOcr) item.ocrText = itemOcr;
+    }
+
     const itemPrice = floorPrice(item.price);
     const combinedText = `${item.desc || ''} ${item.ocrText || ''}`.trim();
     const textRes = computeTextMatchScore(combinedText, pkgLines);
@@ -578,7 +677,7 @@ async function detectMatchingItemsForPackage(packageCode) {
     }
 
     if (priceExactMatch) {
-      finalScore = Math.min(99, Math.max(finalScore, 75) + (textRes.score >= 45 ? 15 : 0));
+      finalScore = Math.min(99, Math.max(finalScore, 75) + (textRes.score >= 40 ? 15 : 0));
     }
 
     if (finalScore >= 70) {
@@ -589,13 +688,14 @@ async function detectMatchingItemsForPackage(packageCode) {
         itemImage: item.image,
         patchImage: null,
         matchedLine: textRes.line || (itemPrice > 0 ? `Precio $${itemPrice}` : ''),
-        method: priceExactMatch && textRes.score >= 45 ? 'TEXTO + PRECIO' : (priceExactMatch ? 'PRECIO' : 'TEXTO'),
+        method: priceExactMatch && textRes.score >= 40 ? 'OCR + PRECIO' : (priceExactMatch ? 'PRECIO' : 'OCR'),
         packageCode,
         score: finalScore
       });
     }
   }
 
+  persistData();
   matches.sort((a, b) => b.score - a.score);
   detectedMatches = matches;
   renderApp();
@@ -749,6 +849,19 @@ function saveItemEdits(e) {
     if (!isUnassignedPackageCode(item.packageCode) && item.status === 'pendiente') item.status = 'en_camino';
   }
   closeModal('editItemModal');
+  persistData();
+}
+
+// Asignación rápida de paquete directo desde una tarjeta de prenda
+function quickAssignItemPackage(itemId, rawCode) {
+  const item = items.find(i => i.id === itemId);
+  if (!item) return;
+  const clean = String(rawCode || '').trim().toUpperCase();
+  if (item.shippingType === 'nacional') return;
+  item.packageCode = isUnassignedPackageCode(clean) ? UNASSIGNED_PACKAGE : clean;
+  if (!isUnassignedPackageCode(item.packageCode) && item.status === 'pendiente') {
+    item.status = 'en_camino';
+  }
   persistData();
 }
 
@@ -926,24 +1039,30 @@ function compressAndStageImage(file) {
     const img = new Image();
     img.onload = () => {
       const canvas = document.createElement('canvas');
-      const MAX_WIDTH = 640;
+      const MAX_WIDTH = 720;
       const scale = img.width > MAX_WIDTH ? MAX_WIDTH / img.width : 1;
-      canvas.width = img.width * scale;
-      canvas.height = img.height * scale;
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
       canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-      const base64 = canvas.toDataURL('image/jpeg', 0.78);
-      const tmpId = 'tmp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-      stagedImages.push({
-        id: tmpId,
-        dataUrl: base64,
-        price: '',
-        desc: '',
-        ocrText: '',
-        ocrStatus: 'Leyendo precio y texto...'
+
+      // Dividir automáticamente si la captura contiene varias prendas apiladas
+      const splitDataUrls = splitMultiItemCanvas(canvas);
+      splitDataUrls.forEach((pieceDataUrl, idx) => {
+        const tmpId = 'tmp_' + Date.now() + '_' + idx + '_' + Math.random().toString(36).slice(2, 6);
+        stagedImages.push({
+          id: tmpId,
+          dataUrl: pieceDataUrl,
+          price: '',
+          desc: '',
+          pkgCode: '',
+          ocrText: '',
+          ocrStatus: 'Leyendo prenda y precio...'
+        });
+        runOcrOnStagedImage(tmpId);
       });
+
       renderBatchPreviews();
       recalcModalTotals();
-      runOcrOnStagedImage(tmpId);
     };
     img.src = e.target.result;
   };
@@ -983,7 +1102,7 @@ function renderBatchPreviews() {
   }
 
   section.classList.remove('hidden');
-  label.textContent = `${stagedImages.length} ${stagedImages.length === 1 ? 'captura lista' : 'capturas listas'}`;
+  label.textContent = `${stagedImages.length} ${stagedImages.length === 1 ? 'prenda detectada' : 'prendas detectadas'}`;
 
   grid.innerHTML = stagedImages.map((img, idx) => `
     <div class="rounded-xl overflow-hidden border border-slate-700 bg-slate-950 flex gap-2.5 p-2 relative">
@@ -1002,9 +1121,14 @@ function renderBatchPreviews() {
         <input type="text" value="${escapeHtml(img.desc)}" oninput="updateStagedField('${img.id}', 'desc', this.value)"
           placeholder="Marca / prenda"
           class="w-full bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-lg px-2 py-1 text-[11px] text-white outline-none" />
-        <input type="number" min="0" step="any" value="${escapeHtml(img.price)}" oninput="updateStagedField('${img.id}', 'price', this.value)"
-          placeholder="Precio $"
-          class="w-full bg-slate-900 border border-emerald-500/40 focus:border-emerald-400 rounded-lg px-2 py-1 text-xs text-emerald-300 font-bold outline-none" />
+        <div class="grid grid-cols-2 gap-1.5">
+          <input type="number" min="0" step="any" value="${escapeHtml(img.price)}" oninput="updateStagedField('${img.id}', 'price', this.value)"
+            placeholder="Precio $"
+            class="w-full bg-slate-900 border border-emerald-500/40 focus:border-emerald-400 rounded-lg px-2 py-1 text-xs text-emerald-300 font-bold outline-none" />
+          <input type="text" value="${escapeHtml(img.pkgCode || '')}" oninput="updateStagedField('${img.id}', 'pkgCode', this.value.toUpperCase())"
+            placeholder="Paq. ej. 2363"
+            class="w-full bg-slate-900 border border-cyan-500/30 focus:border-cyan-400 rounded-lg px-2 py-1 text-[11px] text-cyan-200 font-mono outline-none" />
+        </div>
       </div>
       <button type="button" onclick="removeStagedImage('${img.id}')"
         class="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 text-white flex items-center justify-center text-xs font-bold">×</button>
@@ -1021,9 +1145,7 @@ function saveOrderWithCaptures(e) {
   const rawPhone = document.getElementById('orderClientPhone').value.replace(/\D/g, '');
   const depositVal = parseFloat(document.getElementById('orderDepositInput').value) || 0;
   const shippingType = document.getElementById('batchShippingType').value;
-  const pkgInput = document.getElementById('batchPackageCode').value.trim().toUpperCase();
-  const packageCode = shippingType === 'nacional' ? 'BOLSA-NAC' : (pkgInput || UNASSIGNED_PACKAGE);
-  const initialStatus = shippingType === 'nacional' || pkgInput ? 'en_camino' : 'pendiente';
+  const defaultPkgInput = document.getElementById('batchPackageCode').value.trim().toUpperCase();
 
   const contactIdx = contacts.findIndex(c => c.name.toLowerCase() === rawName.toLowerCase());
   if (contactIdx >= 0) { if (rawPhone) contacts[contactIdx].phone = rawPhone; }
@@ -1041,6 +1163,14 @@ function saveOrderWithCaptures(e) {
   const existingCount = items.filter(i => i.clientId === orderClient.id).length;
 
   stagedImages.forEach((imgObj, index) => {
+    const itemPkgRaw = String(imgObj.pkgCode || '').trim().toUpperCase() || defaultPkgInput;
+    const packageCode = shippingType === 'nacional'
+      ? 'BOLSA-NAC'
+      : (isUnassignedPackageCode(itemPkgRaw) ? UNASSIGNED_PACKAGE : itemPkgRaw);
+    const initialStatus = shippingType === 'nacional' || !isUnassignedPackageCode(packageCode)
+      ? 'en_camino'
+      : 'pendiente';
+
     items.push({
       id: 'i_' + Date.now() + '_' + index + '_' + Math.random().toString(36).slice(2, 5),
       clientId: orderClient.id,
@@ -1252,10 +1382,12 @@ function renderItemCard(item, clientName, idx) {
 
         ${isNacional
           ? `<div class="w-full text-[11px] font-bold px-2 py-1 rounded-md bg-purple-500/10 text-purple-200/80 border border-purple-500/20 text-center">Bolsa individual</div>`
-          : `<button type="button" onclick="openEditItemModal('${item.id}')"
-               class="w-full text-[11px] font-bold px-2 py-1 rounded-md bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 flex items-center justify-center gap-1">
-               <i data-lucide="package" class="w-3 h-3"></i> Paq: ${escapeHtml(item.packageCode)}
-             </button>`
+          : `<div class="flex items-center gap-1">
+               <input type="text" value="${isUnassignedPackageCode(item.packageCode) ? '' : escapeHtml(item.packageCode)}"
+                 placeholder="Paq. ej. 2363"
+                 onchange="quickAssignItemPackage('${item.id}', this.value)"
+                 class="w-full text-[11px] font-bold px-2 py-1 rounded-md bg-slate-900 text-cyan-300 border border-cyan-500/30 focus:border-cyan-400 outline-none font-mono" />
+             </div>`
         }
 
         <button type="button" onclick="toggleItemStatus('${item.id}')"
@@ -1566,6 +1698,7 @@ function renderPackagesView(container, weekClients, query) {
             <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
               ${pkgItems.map(item => {
                 const owner = weekClients.find(c => c.id === item.clientId);
+                const itemPrice = floorPrice(item.price);
                 return `
                   <div class="rounded-xl bg-slate-950 border ${item.status === 'recibido' ? 'border-emerald-500/40' : 'border-slate-800'} overflow-hidden flex flex-col">
                     <div onclick="openLightbox('${item.image}', '${owner ? escapeHtml(owner.name) : 'Sin asignar'} — Paq. ${escapeHtml(code)}')"
@@ -1574,10 +1707,20 @@ function renderPackagesView(container, weekClients, query) {
                       <span class="absolute top-1.5 left-1.5 text-[10px] font-bold px-2 py-0.5 rounded bg-purple-600/90 text-white">
                         👤 ${owner ? escapeHtml(owner.name) : 'Sin asignar'}
                       </span>
+                      ${itemPrice > 0 ? `
+                        <span class="absolute bottom-1.5 left-1.5 text-[10px] font-extrabold px-2 py-0.5 rounded bg-black/80 text-emerald-300 border border-emerald-500/30">$${itemPrice}</span>
+                      ` : ''}
                     </div>
-                    <div class="p-2 text-center text-[11px] font-bold ${
-                      item.status === 'recibido' ? 'text-emerald-300 bg-emerald-500/10' : 'text-amber-300 bg-slate-900'
-                    }">${item.status === 'recibido' ? '✅ Recibida' : '🚚 Pendiente'}</div>
+                    <div class="p-2 space-y-1 bg-slate-900">
+                      <p class="text-[10px] text-slate-300 truncate">${escapeHtml(item.desc || '')}</p>
+                      <input type="text" value="${isUnassignedPackageCode(item.packageCode) ? '' : escapeHtml(item.packageCode)}"
+                        placeholder="Paq. ej. 2363"
+                        onchange="quickAssignItemPackage('${item.id}', this.value)"
+                        class="w-full text-[11px] font-bold px-2 py-1 rounded-md bg-slate-950 text-cyan-300 border border-cyan-500/30 focus:border-cyan-400 outline-none font-mono" />
+                      <div class="text-center text-[11px] font-bold py-0.5 rounded ${
+                        item.status === 'recibido' ? 'text-emerald-300 bg-emerald-500/10' : 'text-amber-300 bg-slate-950'
+                      }">${item.status === 'recibido' ? '✅ Recibida' : '🚚 Pendiente'}</div>
+                    </div>
                     ${item.status === 'recibido' && item.receivedAt
                       ? `<div class="px-2 pb-1.5 text-[10px] text-emerald-300/90 text-center bg-emerald-500/10">📅 ${escapeHtml(formatReceivedDate(item.receivedAt))}</div>`
                       : ''}
