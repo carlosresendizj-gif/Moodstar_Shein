@@ -450,84 +450,84 @@ function computeTextMatchScore(itemText, pkgLines) {
 }
 
 async function detectMatchingItemsForPackage(packageCode) {
-  const weekPkgCaptures = (packageCapturesByWeek[selectedWeek] && packageCapturesByWeek[selectedWeek][packageCode]) || [];
   const rawPkgText = (packageTextsByWeek[selectedWeek] && packageTextsByWeek[selectedWeek][packageCode]) || '';
-  const pkgLines = rawPkgText.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 2);
-
-  if (weekPkgCaptures.length === 0 && pkgLines.length === 0) {
-    detectedMatches = [];
-    renderApp();
-    return;
-  }
+  const pkgLines = rawPkgText
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(l => l.length > 2);
 
   const candidateItems = items.filter(
-    i => i.week === selectedWeek && i.shippingType !== 'nacional' && isUnassignedPackageCode(i.packageCode)
+    i =>
+      i.week === selectedWeek &&
+      i.shippingType !== 'nacional' &&
+      isUnassignedPackageCode(i.packageCode)
   );
 
-  if (candidateItems.length === 0) {
+  // Sin texto del paquete o sin prendas pendientes por asignar, no generar matches por color de foto
+  if (pkgLines.length === 0 || candidateItems.length === 0) {
     detectedMatches = [];
     renderApp();
     return;
   }
 
-  const patchList = [];
-  for (const capSrc of weekPkgCaptures) {
-    const capImg = await loadImageObj(capSrc);
-    if (!capImg) continue;
-    const w = capImg.naturalWidth || capImg.width;
-    const h = capImg.naturalHeight || capImg.height;
-    const cols = 4, rows = 3;
-    const cellW = Math.floor(w / cols);
-    const cellH = Math.floor(h / rows);
-
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const px = c * cellW, py = r * cellH;
-        const pc = document.createElement('canvas');
-        pc.width = 96; pc.height = 96;
-        pc.getContext('2d').drawImage(capImg, px, py, cellW, cellH, 0, 0, 96, 96);
-        patchList.push({
-          patchDataUrl: pc.toDataURL('image/jpeg', 0.7),
-          vec: computeColorFingerprint(capImg, px, py, cellW, cellH)
-        });
-      }
-    }
-  }
-
+  const pkgCorpus = pkgLines.join(' \n ');
+  const normPkgCorpus = normalizeText(pkgCorpus);
+  const pkgPrices = typeof extractPriceCandidates === 'function'
+    ? extractPriceCandidates(pkgCorpus)
+    : [];
   const matches = [];
-  for (const item of candidateItems) {
-    const combinedText = `${item.desc || ''} ${item.ocrText || ''}`.trim();
-    const textRes = pkgLines.length > 0 ? computeTextMatchScore(combinedText, pkgLines) : { score: 0, line: '' };
 
-    let imgScore = 0;
-    let bestPatch = null;
-    if (patchList.length > 0) {
-      const itemImg = await loadImageObj(item.image);
-      if (itemImg) {
-        const iw = itemImg.naturalWidth || itemImg.width;
-        const ih = itemImg.naturalHeight || itemImg.height;
-        const itemVec = computeColorFingerprint(itemImg, Math.floor(iw * 0.1), Math.floor(ih * 0.1), Math.floor(iw * 0.8), Math.floor(ih * 0.65));
-        for (const p of patchList) {
-          const s = similarityScore(itemVec, p.vec);
-          if (s > imgScore) { imgScore = s; bestPatch = p.patchDataUrl; }
-        }
+  for (const item of candidateItems) {
+    const itemPrice = floorPrice(item.price);
+    const combinedText = `${item.desc || ''} ${item.ocrText || ''}`.trim();
+    const textRes = computeTextMatchScore(combinedText, pkgLines);
+
+    let priceExactMatch = false;
+    let priceConflict = false;
+
+    if (itemPrice > 0 && pkgPrices.length > 0) {
+      priceExactMatch = pkgPrices.some(p => Math.abs(p - itemPrice) <= 2);
+      const minDiff = Math.min(...pkgPrices.map(p => Math.abs(p - itemPrice)));
+      if (!priceExactMatch && minDiff > 15) {
+        priceConflict = true;
       }
     }
 
-    const bestScore = Math.max(textRes.score, imgScore);
-    const method = textRes.score >= imgScore && textRes.score >= 40 ? 'TEXTO' : 'FOTO';
+    if (priceConflict && textRes.score < 65) {
+      continue;
+    }
 
-    if (bestScore >= 40) {
+    let finalScore = textRes.score;
+    const descWords = normalizeText(item.desc || '')
+      .split(' ')
+      .filter(
+        w =>
+          w.length >= 4 &&
+          !['prenda', 'shein', 'mxn', 'black', 'friday', 'envio', 'nacional', 'internacional'].includes(w)
+      );
+
+    if (descWords.length > 0 && normPkgCorpus) {
+      const hits = descWords.filter(w => normPkgCorpus.includes(w)).length;
+      if (hits > 0) {
+        finalScore = Math.max(finalScore, Math.round((hits / descWords.length) * 85));
+      }
+    }
+
+    if (priceExactMatch) {
+      finalScore = Math.min(99, Math.max(finalScore, 75) + (textRes.score >= 45 ? 15 : 0));
+    }
+
+    if (finalScore >= 70) {
       const owner = clients.find(c => c.id === item.clientId);
       matches.push({
         itemId: item.id,
         clientName: owner ? owner.name : 'Clienta',
         itemImage: item.image,
-        patchImage: bestPatch,
-        matchedLine: textRes.line,
-        method,
+        patchImage: null,
+        matchedLine: textRes.line || (itemPrice > 0 ? `Precio $${itemPrice}` : ''),
+        method: priceExactMatch && textRes.score >= 45 ? 'TEXTO + PRECIO' : (priceExactMatch ? 'PRECIO' : 'TEXTO'),
         packageCode,
-        score: bestScore
+        score: finalScore
       });
     }
   }
