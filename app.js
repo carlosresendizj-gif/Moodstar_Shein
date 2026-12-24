@@ -1327,13 +1327,32 @@ function renderPackagesView(container, weekClients, query) {
   const weekTextsMap = packageTextsByWeek[selectedWeek] || {};
   const packagesMap = {};
 
+  const UNASSIGNED_CODE = 'SIN PAQUETE';
+  const unassignedItems = [];
+
   intlItems.forEach(item => {
-    const code = item.packageCode || 'SIN GUÍA';
-    if (!packagesMap[code]) packagesMap[code] = [];
-    packagesMap[code].push(item);
+    const rawCode = String(item.packageCode || '').trim().toUpperCase();
+    const isUnassigned = !rawCode || rawCode === 'SIN GUÍA' || rawCode === 'SIN ASIGNAR' || rawCode === UNASSIGNED_CODE;
+    if (isUnassigned) {
+      unassignedItems.push(item);
+      return;
+    }
+    if (!packagesMap[rawCode]) packagesMap[rawCode] = [];
+    packagesMap[rawCode].push(item);
   });
-  Object.keys(weekCapturesMap).forEach(code => { if (!packagesMap[code]) packagesMap[code] = []; });
-  Object.keys(weekTextsMap).forEach(code => { if (!packagesMap[code]) packagesMap[code] = []; });
+
+  Object.keys(weekCapturesMap).forEach(code => {
+    const clean = String(code || '').trim().toUpperCase();
+    if (clean && clean !== UNASSIGNED_CODE && !packagesMap[clean]) packagesMap[clean] = [];
+  });
+  Object.keys(weekTextsMap).forEach(code => {
+    const clean = String(code || '').trim().toUpperCase();
+    if (clean && clean !== UNASSIGNED_CODE && !packagesMap[clean]) packagesMap[clean] = [];
+  });
+
+  if (unassignedItems.length > 0) {
+    packagesMap[UNASSIGNED_CODE] = unassignedItems;
+  }
 
   const filteredCodes = Object.keys(packagesMap).filter(code => {
     if (!query) return true;
@@ -1352,9 +1371,6 @@ function renderPackagesView(container, weekClients, query) {
       <button type="button" onclick="openPackageScanModal('')"
         class="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-xs font-bold transition flex items-center gap-1.5">
         <i data-lucide="package-plus" class="w-4 h-4"></i> Cargar Paquete (Fotos / Texto)
-        <button type="button" onclick="deletePackageRecord('${escapeHtml(code)}')" title="Eliminar paquete"
-  class="px-3 py-2 rounded-xl text-xs font-bold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 transition flex items-center gap-1.5">
-  <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Borrar
       </button>
     </div>
   `;
@@ -1403,19 +1419,20 @@ function renderPackagesView(container, weekClients, query) {
     return;
   }
 
-const detailsHtml = filteredCodes.map(code => {
+  const detailsHtml = filteredCodes.map(code => {
     const pkgItems = packagesMap[code];
     const capList = weekCapturesMap[code] || [];
     const hasText = Boolean(weekTextsMap[code]);
     const receivedInPkg = pkgItems.filter(i => i.status === 'recibido').length;
     const allReceived = pkgItems.length > 0 && receivedInPkg === pkgItems.length;
+    const isUnassignedGroup = code === UNASSIGNED_CODE;
 
     return `
       <div class="bg-cardbg rounded-2xl border ${allReceived ? 'border-emerald-500/30' : 'border-slate-800'} overflow-hidden">
         <div class="p-4 bg-slate-900/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div class="flex items-center gap-3">
             <div class="w-10 h-10 rounded-xl ${allReceived ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30'} border flex items-center justify-center font-extrabold text-sm">
-              #${escapeHtml(code.slice(-4))}
+              ${isUnassignedGroup ? '⏳' : '#' + escapeHtml(code.slice(-4))}
             </div>
             <div>
               <h3 class="text-base font-bold text-white">Paquete: <span class="${allReceived ? 'text-emerald-400' : 'text-cyan-400'}">${escapeHtml(code)}</span></h3>
@@ -1424,10 +1441,12 @@ const detailsHtml = filteredCodes.map(code => {
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
-            <button type="button" onclick="openPackageScanModal('${escapeHtml(code)}')"
-              class="px-3 py-2 rounded-xl text-xs font-bold bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 border border-purple-500/30 transition flex items-center gap-1.5">
-              <i data-lucide="pencil" class="w-3.5 h-3.5"></i> Editar Fotos / Texto
-            </button>
+            ${!isUnassignedGroup ? `
+              <button type="button" onclick="openPackageScanModal('${escapeHtml(code)}')"
+                class="px-3 py-2 rounded-xl text-xs font-bold bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 border border-purple-500/30 transition flex items-center gap-1.5">
+                <i data-lucide="pencil" class="w-3.5 h-3.5"></i> Editar Fotos / Texto
+              </button>
+            ` : ''}
             ${(capList.length > 0 || hasText) ? `
               <button type="button" onclick="detectMatchingItemsForPackage('${escapeHtml(code)}')"
                 class="px-3 py-2 rounded-xl text-xs font-bold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 transition flex items-center gap-1.5">
@@ -1441,6 +1460,12 @@ const detailsHtml = filteredCodes.map(code => {
                 }">
                 <i data-lucide="${allReceived ? 'check-square' : 'package-check'}" class="w-4 h-4"></i>
                 ${allReceived ? 'Llegó (Desmarcar)' : 'Marcar Llegado'}
+              </button>
+            ` : ''}
+            ${!isUnassignedGroup ? `
+              <button type="button" onclick="deletePackageRecord('${escapeHtml(code)}')" title="Eliminar paquete"
+                class="px-3 py-2 rounded-xl text-xs font-bold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 transition flex items-center gap-1.5">
+                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Borrar
               </button>
             ` : ''}
           </div>
