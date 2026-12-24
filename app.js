@@ -3,6 +3,8 @@ const DEFAULT_WEEKS = [
   '3 de diciembre al 9 de diciembre'
 ];
 
+const UNASSIGNED_PACKAGE = 'SIN PAQUETE';
+
 let weeks = JSON.parse(localStorage.getItem('modstar_weeks')) || [...DEFAULT_WEEKS];
 let selectedWeek = localStorage.getItem('modstar_selected_week') || weeks[0];
 let contacts = JSON.parse(localStorage.getItem('modstar_contacts')) || [];
@@ -14,6 +16,17 @@ let currentTab = 'clients';
 let stagedImages = [];
 let stagedPkgCaptures = [];
 let detectedMatches = [];
+
+function floorPrice(val) {
+  const num = parseFloat(val);
+  if (Number.isNaN(num) || num <= 0) return 0;
+  return Math.floor(num);
+}
+
+function isUnassignedPackageCode(code) {
+  const clean = String(code || '').trim().toUpperCase();
+  return !clean || clean === UNASSIGNED_PACKAGE || clean === 'SIN GUÍA' || clean === 'SIN ASIGNAR';
+}
 
 function normalizeLoadedState() {
   if (!Array.isArray(weeks) || weeks.length === 0) weeks = [...DEFAULT_WEEKS];
@@ -33,11 +46,18 @@ function normalizeLoadedState() {
 
   items = items.map(i => {
     const owner = clients.find(c => c.id === i.clientId);
+    const shippingType = i.shippingType || 'internacional';
+    const rawPkg = String(i.packageCode || '').trim().toUpperCase();
+    const packageCode = shippingType === 'nacional'
+      ? 'BOLSA-NAC'
+      : (isUnassignedPackageCode(rawPkg) ? UNASSIGNED_PACKAGE : rawPkg);
+
     return {
       ...i,
       week: i.week || (owner ? owner.week : selectedWeek),
-      shippingType: i.shippingType || 'internacional',
-      price: Number(i.price) || 0,
+      shippingType,
+      packageCode,
+      price: floorPrice(i.price),
       ocrText: i.ocrText || ''
     };
   });
@@ -279,7 +299,7 @@ function parseSheinRawText(rawText) {
     if (currentDesc) {
       const brandPrefix = currentBrand ? `${currentBrand} - ` : '';
       const variantPart = currentVariant ? ` | ${currentVariant}` : '';
-      const pricePart = currentPrices.length > 0 ? ` | $${currentPrices[0]}` : '';
+      const pricePart = currentPrices.length > 0 ? ` | $${floorPrice(currentPrices[0])}` : '';
       itemsFound.push(`${brandPrefix}${currentDesc}${variantPart}${pricePart}`);
     }
     currentDesc = '';
@@ -441,7 +461,7 @@ async function detectMatchingItemsForPackage(packageCode) {
   }
 
   const candidateItems = items.filter(
-    i => i.week === selectedWeek && i.shippingType !== 'nacional' && (!i.packageCode || i.packageCode === 'SIN GUÍA')
+    i => i.week === selectedWeek && i.shippingType !== 'nacional' && isUnassignedPackageCode(i.packageCode)
   );
 
   if (candidateItems.length === 0) {
@@ -528,8 +548,9 @@ function confirmDetectedMatch(itemId, packageCode) {
 
 function openPackageScanModal(preselectedCode = '') {
   stagedPkgCaptures = [];
-  document.getElementById('scanPackageCode').value = preselectedCode;
-  document.getElementById('pkgTextListInput').value = (packageTextsByWeek[selectedWeek] && packageTextsByWeek[selectedWeek][preselectedCode]) || '';
+  const cleanCode = preselectedCode === UNASSIGNED_PACKAGE ? '' : preselectedCode;
+  document.getElementById('scanPackageCode').value = cleanCode;
+  document.getElementById('pkgTextListInput').value = (packageTextsByWeek[selectedWeek] && packageTextsByWeek[selectedWeek][cleanCode]) || '';
   const status = document.getElementById('pkgCleanStatus');
   if (status) status.innerHTML = 'Al darle a <b>"Limpiar automático"</b> o a <b>"Guardar y Detectar Prendas"</b>, quita todo el relleno y deja 1 línea limpia por prenda.';
   renderPkgStagedCaptures();
@@ -574,7 +595,7 @@ function renderPkgStagedCaptures() {
 
 async function savePackageDataAndDetect() {
   const code = document.getElementById('scanPackageCode').value.trim().toUpperCase();
-  if (!code) {
+  if (!code || code === UNASSIGNED_PACKAGE) {
     alert('Escribe la terminación o código del paquete (ej. 2985).');
     return;
   }
@@ -640,9 +661,11 @@ function openEditItemModal(itemId) {
   if (!item) return;
   document.getElementById('editItemId').value = item.id;
   document.getElementById('editItemDesc').value = item.desc || '';
-  document.getElementById('editItemPrice').value = item.price || 0;
+  document.getElementById('editItemPrice').value = floorPrice(item.price);
   document.getElementById('editItemShipping').value = item.shippingType || 'internacional';
-  document.getElementById('editItemPkg').value = item.packageCode === 'BOLSA-NAC' ? '' : (item.packageCode || '');
+  document.getElementById('editItemPkg').value = (item.packageCode === 'BOLSA-NAC' || isUnassignedPackageCode(item.packageCode))
+    ? ''
+    : (item.packageCode || '');
   openModal('editItemModal');
 }
 
@@ -652,13 +675,14 @@ function saveItemEdits(e) {
   const item = items.find(i => i.id === id);
   if (!item) return;
   item.desc = document.getElementById('editItemDesc').value.trim();
- item.price = floorPrice(document.getElementById('editItemPrice').value);
+  item.price = floorPrice(document.getElementById('editItemPrice').value);
   item.shippingType = document.getElementById('editItemShipping').value;
   if (item.shippingType === 'nacional') {
     item.packageCode = 'BOLSA-NAC';
   } else {
-    item.packageCode = document.getElementById('editItemPkg').value.trim().toUpperCase() || 'SIN GUÍA';
-    if (item.packageCode !== 'SIN GUÍA' && item.status === 'pendiente') item.status = 'en_camino';
+    const rawPkg = document.getElementById('editItemPkg').value.trim().toUpperCase();
+    item.packageCode = isUnassignedPackageCode(rawPkg) ? UNASSIGNED_PACKAGE : rawPkg;
+    if (!isUnassignedPackageCode(item.packageCode) && item.status === 'pendiente') item.status = 'en_camino';
   }
   closeModal('editItemModal');
   persistData();
@@ -715,9 +739,9 @@ function recalcModalTotals() {
   const clientName = (document.getElementById('orderClientInput')?.value || '').trim().toLowerCase();
   const existingOrder = clients.find(c => c.week === selectedWeek && c.name.toLowerCase() === clientName);
   const previousSum = existingOrder
-  ? items.filter(i => i.clientId === existingOrder.id).reduce((acc, i) => acc + floorPrice(i.price), 0)
-  : 0;
-const stagedSum = stagedImages.reduce((acc, img) => acc + floorPrice(img.price), 0);
+    ? items.filter(i => i.clientId === existingOrder.id).reduce((acc, i) => acc + floorPrice(i.price), 0)
+    : 0;
+  const stagedSum = stagedImages.reduce((acc, img) => acc + floorPrice(img.price), 0);
   const total = previousSum + stagedSum;
   const deposit = parseFloat(document.getElementById('orderDepositInput')?.value) || 0;
   const balance = Math.max(0, total - deposit);
@@ -729,8 +753,8 @@ const stagedSum = stagedImages.reduce((acc, img) => acc + floorPrice(img.price),
   }
   const totalEl = document.getElementById('modalAutoTotal');
   const balEl = document.getElementById('modalAutoBalance');
-  if (totalEl) totalEl.textContent = `$${total.toFixed(2)}`;
-  if (balEl) balEl.textContent = `$${balance.toFixed(2)}`;
+  if (totalEl) totalEl.textContent = `$${total}`;
+  if (balEl) balEl.textContent = `$${balance}`;
 }
 
 function togglePackageInputByType() {
@@ -759,7 +783,9 @@ function toggleOrderedStatus(clientId) {
 
 function togglePackageArrival(packageCode) {
   const pkgItems = items.filter(
-    i => i.week === selectedWeek && i.shippingType === 'internacional' && (i.packageCode || 'SIN GUÍA') === packageCode
+    i => i.week === selectedWeek &&
+      i.shippingType !== 'nacional' &&
+      (isUnassignedPackageCode(packageCode) ? isUnassignedPackageCode(i.packageCode) : i.packageCode === packageCode)
   );
   if (pkgItems.length === 0) return;
   const allReceived = pkgItems.every(i => i.status === 'recibido');
@@ -932,7 +958,7 @@ function saveOrderWithCaptures(e) {
   const depositVal = parseFloat(document.getElementById('orderDepositInput').value) || 0;
   const shippingType = document.getElementById('batchShippingType').value;
   const pkgInput = document.getElementById('batchPackageCode').value.trim().toUpperCase();
-  const packageCode = shippingType === 'nacional' ? 'BOLSA-NAC' : (pkgInput || 'SIN GUÍA');
+  const packageCode = shippingType === 'nacional' ? 'BOLSA-NAC' : (pkgInput || UNASSIGNED_PACKAGE);
   const initialStatus = shippingType === 'nacional' || pkgInput ? 'en_camino' : 'pendiente';
 
   const contactIdx = contacts.findIndex(c => c.name.toLowerCase() === rawName.toLowerCase());
@@ -1001,7 +1027,7 @@ function toggleItemShippingType(itemId) {
   if (item.shippingType === 'nacional') {
     item.shippingType = 'internacional';
     if (item.packageCode === 'BOLSA-NAC') {
-      item.packageCode = 'SIN GUÍA';
+      item.packageCode = UNASSIGNED_PACKAGE;
     }
   } else {
     item.shippingType = 'nacional';
@@ -1023,15 +1049,9 @@ function deleteClient(clientId) {
   persistData();
 }
 
-function floorPrice(val) {
-  const num = parseFloat(val);
-  if (Number.isNaN(num) || num <= 0) return 0;
-  return Math.floor(num);
-}
-
 function deletePackageRecord(packageCode) {
-  const cleanCode = String(packageCode || '').trim();
-  if (!cleanCode) return;
+  const cleanCode = String(packageCode || '').trim().toUpperCase();
+  if (!cleanCode || cleanCode === UNASSIGNED_PACKAGE) return;
   if (!confirm(`¿Eliminar el paquete "${cleanCode}" (su lista de texto y capturas) de "${selectedWeek}"?`)) return;
 
   if (packageCapturesByWeek[selectedWeek]) {
@@ -1045,9 +1065,9 @@ function deletePackageRecord(packageCode) {
     if (
       item.week === selectedWeek &&
       item.shippingType !== 'nacional' &&
-      (item.packageCode || 'SIN GUÍA') === cleanCode
+      item.packageCode === cleanCode
     ) {
-      item.packageCode = 'SIN GUÍA';
+      item.packageCode = UNASSIGNED_PACKAGE;
       if (item.status === 'en_camino') item.status = 'pendiente';
     }
   });
@@ -1072,7 +1092,7 @@ function switchTab(tab) {
 
 function getWhatsAppLink(client, clientItems, balance) {
   const phone = client.phone ? `521${client.phone}` : '';
-  const balanceLine = balance > 0 ? `%0A💰 *Total pendiente por liquidar:* $${balance.toFixed(2)} MXN` : '';
+  const balanceLine = balance > 0 ? `%0A💰 *Total pendiente por liquidar:* $${balance} MXN` : '';
   const msg = `¡Hola ${client.name}! 👋 Buen día.%0A%0ATe escribimos de *MOODSTAR SHEIN* ✨ para avisarte que tu pedido de *${clientItems.length} prendas* (semana *${client.week}*) *ya llegó completo* 🛍️.${balanceLine}%0A%0A¡Cuando gustes pasar por él aquí te esperamos!`;
   return `https://wa.me/${phone}?text=${msg}`;
 }
@@ -1096,7 +1116,7 @@ function renderKPIs() {
   const totalItems = weekItems.length;
   const receivedItems = weekItems.filter(i => i.status === 'recibido').length;
   const intlCodes = new Set([
-    ...weekItems.filter(i => i.shippingType === 'internacional').map(i => i.packageCode).filter(c => c && c !== 'SIN GUÍA'),
+    ...weekItems.filter(i => i.shippingType === 'internacional').map(i => i.packageCode).filter(c => c && !isUnassignedPackageCode(c)),
     ...Object.keys(packageCapturesByWeek[selectedWeek] || {}),
     ...Object.keys(packageTextsByWeek[selectedWeek] || {})
   ]);
@@ -1130,7 +1150,7 @@ function renderKPIs() {
 function renderItemCard(item, clientName, idx) {
   const isNacional = item.shippingType === 'nacional';
   const roundedItemPrice = floorPrice(item.price);
-const priceLabel = roundedItemPrice > 0 ? `$${roundedItemPrice}` : '';
+  const priceLabel = roundedItemPrice > 0 ? `$${roundedItemPrice}` : '';
   const receivedBadge = item.status === 'recibido' && item.receivedAt
     ? `<p class="text-[10px] text-emerald-300/90 text-center font-medium">📅 ${escapeHtml(formatReceivedDate(item.receivedAt))}</p>`
     : '';
@@ -1251,9 +1271,9 @@ function renderClientsView(container, weekClients, query, statusFilter) {
               <span class="text-xs px-2.5 py-0.5 rounded-full bg-purple-500/10 text-purple-300 border border-purple-500/20">🇲🇽 ${nationalItems.length} Nac.</span>
             </div>
             <div class="flex flex-wrap items-center gap-4 text-xs text-slate-400">
-              <span>Total (auto): <strong class="text-cyan-300 text-sm">$${autoTotal.toFixed(2)}</strong></span>
-              <span>Anticipo: <strong class="text-slate-200">$${deposit.toFixed(2)}</strong></span>
-              <span>Resta por pagar: <strong class="text-amber-300 text-sm">$${balance.toFixed(2)}</strong></span>
+              <span>Total (auto): <strong class="text-cyan-300 text-sm">$${autoTotal}</strong></span>
+              <span>Anticipo: <strong class="text-slate-200">$${deposit}</strong></span>
+              <span>Resta por pagar: <strong class="text-amber-300 text-sm">$${balance}</strong></span>
             </div>
           </div>
 
@@ -1326,14 +1346,11 @@ function renderPackagesView(container, weekClients, query) {
   const weekCapturesMap = packageCapturesByWeek[selectedWeek] || {};
   const weekTextsMap = packageTextsByWeek[selectedWeek] || {};
   const packagesMap = {};
-
-  const UNASSIGNED_CODE = 'SIN PAQUETE';
   const unassignedItems = [];
 
   intlItems.forEach(item => {
     const rawCode = String(item.packageCode || '').trim().toUpperCase();
-    const isUnassigned = !rawCode || rawCode === 'SIN GUÍA' || rawCode === 'SIN ASIGNAR' || rawCode === UNASSIGNED_CODE;
-    if (isUnassigned) {
+    if (isUnassignedPackageCode(rawCode)) {
       unassignedItems.push(item);
       return;
     }
@@ -1343,15 +1360,15 @@ function renderPackagesView(container, weekClients, query) {
 
   Object.keys(weekCapturesMap).forEach(code => {
     const clean = String(code || '').trim().toUpperCase();
-    if (clean && clean !== UNASSIGNED_CODE && !packagesMap[clean]) packagesMap[clean] = [];
+    if (clean && !isUnassignedPackageCode(clean) && !packagesMap[clean]) packagesMap[clean] = [];
   });
   Object.keys(weekTextsMap).forEach(code => {
     const clean = String(code || '').trim().toUpperCase();
-    if (clean && clean !== UNASSIGNED_CODE && !packagesMap[clean]) packagesMap[clean] = [];
+    if (clean && !isUnassignedPackageCode(clean) && !packagesMap[clean]) packagesMap[clean] = [];
   });
 
   if (unassignedItems.length > 0) {
-    packagesMap[UNASSIGNED_CODE] = unassignedItems;
+    packagesMap[UNASSIGNED_PACKAGE] = unassignedItems;
   }
 
   const filteredCodes = Object.keys(packagesMap).filter(code => {
@@ -1425,7 +1442,7 @@ function renderPackagesView(container, weekClients, query) {
     const hasText = Boolean(weekTextsMap[code]);
     const receivedInPkg = pkgItems.filter(i => i.status === 'recibido').length;
     const allReceived = pkgItems.length > 0 && receivedInPkg === pkgItems.length;
-    const isUnassignedGroup = code === UNASSIGNED_CODE;
+    const isUnassignedGroup = code === UNASSIGNED_PACKAGE;
 
     return `
       <div class="bg-cardbg rounded-2xl border ${allReceived ? 'border-emerald-500/30' : 'border-slate-800'} overflow-hidden">
